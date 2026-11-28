@@ -1,18 +1,20 @@
 import { Pressable, StyleSheet, Text } from 'react-native';
 import { useAppTheme } from '../theme';
 
-export default function ActionButton({ label, onPress, variant = 'primary', style }) {
+export default function ActionButton({ label, onPress, variant = 'primary', style, disabled = false }) {
   const { colors } = useAppTheme();
   const secondary = variant === 'secondary';
   return (
     <Pressable
       onPress={onPress}
+      disabled={disabled}
+      accessibilityRole="button"
       style={({ pressed }) => [
         styles.button,
         {
           backgroundColor: secondary ? colors.surface : colors.primary,
           borderColor: secondary ? colors.border : colors.primary,
-          opacity: pressed ? 0.82 : 1,
+          opacity: disabled ? 0.55 : pressed ? 0.82 : 1,
         },
         style,
       ]}

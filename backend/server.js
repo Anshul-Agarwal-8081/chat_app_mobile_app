@@ -3,6 +3,7 @@ require('dotenv').config({ path: require('node:path').join(__dirname, '.env') })
 const cors = require('cors');
 const express = require('express');
 const mongoose = require('mongoose');
+const { authRoutes } = require('./routes/authRoutes');
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
@@ -17,6 +18,8 @@ app.get('/api/health', (_request, response) => {
     database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
   });
 });
+
+app.use('/api/auth', authRoutes);
 
 app.use((_request, response) => {
   response.status(404).json({ error: 'Route not found' });
@@ -46,6 +49,9 @@ async function connectToDatabase() {
 }
 
 async function startServer() {
+  if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
+    console.warn('JWT_SECRET is missing or too short; authentication requests will fail until it is configured.');
+  }
   await connectToDatabase();
   return app.listen(port, '0.0.0.0', () => {
     console.log(`ConnectX backend listening on port ${port}`);

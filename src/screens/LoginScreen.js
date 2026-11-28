@@ -3,12 +3,29 @@ import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleShee
 import { SafeAreaView } from 'react-native-safe-area-context';
 import ActionButton from '../components/ActionButton';
 import FormField from '../components/FormField';
+import { authErrorMessage } from '../api/errorMessage';
+import { useAuth } from '../context/AuthContext';
 import { useAppTheme } from '../theme';
 
 export default function LoginScreen({ navigation }) {
   const { colors } = useAppTheme();
+  const { signIn } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  async function handleSignIn() {
+    setError('');
+    setIsSubmitting(true);
+    try {
+      await signIn({ email: email.trim(), password });
+    } catch (requestError) {
+      setError(authErrorMessage(requestError));
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
 
   return (
     <SafeAreaView edges={['top', 'bottom']} style={[styles.safe, { backgroundColor: colors.background }]}>
@@ -22,18 +39,19 @@ export default function LoginScreen({ navigation }) {
             <Text style={[styles.description, { color: colors.muted }]}>Sign in to pick up where you left off.</Text>
           </View>
           <FormField label="Email address" value={email} onChangeText={setEmail} placeholder="you@college.edu" keyboardType="email-address" autoCapitalize="none" autoCorrect={false} />
-          <FormField label="Password" value={password} onChangeText={setPassword} placeholder="Enter your password" secureTextEntry />
-          <Pressable onPress={() => Alert.alert('Password help', 'Password recovery will be available when authentication is added.')} style={styles.forgot}>
+          <FormField label="Password" value={password} onChangeText={setPassword} placeholder="Enter your password" secureTextEntry autoCapitalize="none" autoCorrect={false} />
+          <Pressable onPress={() => Alert.alert('Password help', 'Password reset is not available yet.')} style={styles.forgot}>
             <Text style={{ color: colors.primary, fontSize: 13, fontWeight: '700' }}>Forgot password?</Text>
           </Pressable>
-          <ActionButton label="Continue to preview" onPress={() => navigation.replace('MainTabs')} style={styles.primaryButton} />
+          {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+          <ActionButton label={isSubmitting ? 'Signing in…' : 'Sign in'} onPress={handleSignIn} disabled={isSubmitting} style={styles.primaryButton} />
           <View style={styles.orRow}><View style={[styles.line, { backgroundColor: colors.border }]} /><Text style={[styles.orText, { color: colors.muted }]}>or</Text><View style={[styles.line, { backgroundColor: colors.border }]} /></View>
           <ActionButton label="Continue with Google" variant="secondary" onPress={() => Alert.alert('Google sign-in', 'Google sign-in will be connected in a later milestone.')} />
           <View style={styles.footer}>
             <Text style={{ color: colors.muted, fontSize: 13 }}>New to ConnectX? </Text>
             <Pressable onPress={() => navigation.navigate('Signup')}><Text style={{ color: colors.primary, fontSize: 13, fontWeight: '700' }}>Create account</Text></Pressable>
           </View>
-          <Text style={[styles.preview, { color: colors.muted }]}>Preview only · No account is created</Text>
+          <Text style={[styles.preview, { color: colors.muted }]}>Your sign-in is protected with ConnectX.</Text>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -54,4 +72,5 @@ const styles = StyleSheet.create({
   line: { flex: 1, height: StyleSheet.hairlineWidth }, orText: { fontSize: 12 },
   footer: { flexDirection: 'row', justifyContent: 'center', marginTop: 24 },
   preview: { alignSelf: 'center', fontSize: 11, marginTop: 20 },
+  error: { color: '#B42335', backgroundColor: '#FDECEE', borderRadius: 10, padding: 11, marginBottom: 13, fontSize: 13 },
 });

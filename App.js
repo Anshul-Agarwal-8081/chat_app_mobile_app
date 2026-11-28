@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { StatusBar, Text } from 'react-native';
+import { ActivityIndicator, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { NavigationContainer, DefaultTheme, DarkTheme } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
@@ -13,6 +13,7 @@ import GroupsScreen from './src/screens/GroupsScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
 import { ThemeProvider, useAppTheme } from './src/theme';
+import { AuthProvider, useAuth } from './src/context/AuthContext';
 
 const Stack = createNativeStackNavigator();
 const Tabs = createBottomTabNavigator();
@@ -59,6 +60,7 @@ function TabIcon({ symbol, color }) {
 
 function AppNavigator() {
   const { colors, isDark } = useAppTheme();
+  const { token, isLoading } = useAuth();
   const navigationTheme = useMemo(() => {
     const base = isDark ? DarkTheme : DefaultTheme;
     return {
@@ -74,11 +76,20 @@ function AppNavigator() {
     };
   }, [colors, isDark]);
 
+  if (isLoading) {
+    return (
+      <View style={[styles.loading, { backgroundColor: colors.background }]}>
+        <ActivityIndicator color={colors.primary} />
+        <Text style={{ color: colors.muted, marginTop: 12, fontSize: 13 }}>Loading ConnectX…</Text>
+      </View>
+    );
+  }
+
   return (
-    <NavigationContainer theme={navigationTheme}>
+    <NavigationContainer key={token ? 'signed-in' : 'signed-out'} theme={navigationTheme}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={colors.background} />
       <Stack.Navigator
-        initialRouteName="Login"
+        initialRouteName={token ? 'MainTabs' : 'Login'}
         screenOptions={{
           headerTintColor: colors.text,
           headerStyle: { backgroundColor: colors.surface },
@@ -87,15 +98,22 @@ function AppNavigator() {
           contentStyle: { backgroundColor: colors.background },
         }}
       >
-        <Stack.Screen name="Login" component={LoginScreen} options={{ headerShown: false }} />
-        <Stack.Screen name="Signup" component={SignupScreen} options={{ headerShown: false }} />
-        <Stack.Screen name="MainTabs" component={MainTabs} options={{ headerShown: false }} />
-        <Stack.Screen
-          name="IndividualChat"
-          component={IndividualChatScreen}
-          options={({ route }) => ({ title: route.params?.name || 'Chat' })}
-        />
-        <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
+        {token ? (
+          <>
+            <Stack.Screen name="MainTabs" component={MainTabs} options={{ headerShown: false }} />
+            <Stack.Screen
+              name="IndividualChat"
+              component={IndividualChatScreen}
+              options={({ route }) => ({ title: route.params?.name || 'Chat' })}
+            />
+            <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
+          </>
+        ) : (
+          <>
+            <Stack.Screen name="Login" component={LoginScreen} options={{ headerShown: false }} />
+            <Stack.Screen name="Signup" component={SignupScreen} options={{ headerShown: false }} />
+          </>
+        )}
       </Stack.Navigator>
     </NavigationContainer>
   );
@@ -104,9 +122,15 @@ function AppNavigator() {
 export default function App() {
   return (
     <ThemeProvider>
-      <SafeAreaProvider>
-        <AppNavigator />
-      </SafeAreaProvider>
+      <AuthProvider>
+        <SafeAreaProvider>
+          <AppNavigator />
+        </SafeAreaProvider>
+      </AuthProvider>
     </ThemeProvider>
   );
 }
+
+const styles = StyleSheet.create({
+  loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+});

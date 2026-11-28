@@ -3,13 +3,30 @@ import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleShee
 import { SafeAreaView } from 'react-native-safe-area-context';
 import ActionButton from '../components/ActionButton';
 import FormField from '../components/FormField';
+import { authErrorMessage } from '../api/errorMessage';
+import { useAuth } from '../context/AuthContext';
 import { useAppTheme } from '../theme';
 
 export default function SignupScreen({ navigation }) {
   const { colors } = useAppTheme();
+  const { signUp } = useAuth();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  async function handleSignUp() {
+    setError('');
+    setIsSubmitting(true);
+    try {
+      await signUp({ name: name.trim(), email: email.trim(), password });
+    } catch (requestError) {
+      setError(authErrorMessage(requestError));
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
 
   return (
     <SafeAreaView edges={['top', 'bottom']} style={[styles.safe, { backgroundColor: colors.background }]}>
@@ -22,10 +39,11 @@ export default function SignupScreen({ navigation }) {
           <View style={styles.fields}>
             <FormField label="Full name" value={name} onChangeText={setName} placeholder="Your name" autoCapitalize="words" />
             <FormField label="College email" value={email} onChangeText={setEmail} placeholder="you@college.edu" keyboardType="email-address" autoCapitalize="none" autoCorrect={false} />
-            <FormField label="Password" value={password} onChangeText={setPassword} placeholder="Create a password" secureTextEntry />
+            <FormField label="Password" value={password} onChangeText={setPassword} placeholder="Create a password" secureTextEntry autoCapitalize="none" autoCorrect={false} />
           </View>
-          <ActionButton label="Create account preview" onPress={() => navigation.replace('MainTabs')} />
-          <Text style={[styles.preview, { color: colors.muted }]}>Preview only · Sign-up is not connected yet</Text>
+          {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+          <ActionButton label={isSubmitting ? 'Creating account…' : 'Create account'} onPress={handleSignUp} disabled={isSubmitting} />
+          <Text style={[styles.preview, { color: colors.muted }]}>Your password is stored as a secure hash.</Text>
           <View style={styles.footer}>
             <Text style={{ color: colors.muted, fontSize: 13 }}>Already have an account? </Text>
             <Pressable onPress={() => navigation.navigate('Login')}><Text style={{ color: colors.primary, fontSize: 13, fontWeight: '700' }}>Sign in</Text></Pressable>
@@ -51,4 +69,5 @@ const styles = StyleSheet.create({
   footer: { flexDirection: 'row', justifyContent: 'center', marginTop: 23 },
   google: { height: 50, borderWidth: 1, borderRadius: 14, alignItems: 'center', justifyContent: 'center', marginTop: 19 },
   googleText: { fontSize: 14, fontWeight: '700' },
+  error: { color: '#B42335', backgroundColor: '#FDECEE', borderRadius: 10, padding: 11, marginBottom: 13, fontSize: 13 },
 });
