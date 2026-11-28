@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import ActionButton from '../components/ActionButton';
 import FormField from '../components/FormField';
@@ -9,7 +9,7 @@ import { useAppTheme } from '../theme';
 
 export default function SignupScreen({ navigation }) {
   const { colors } = useAppTheme();
-  const { signUp } = useAuth();
+  const { signUp, signInWithGoogle } = useAuth();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -21,6 +21,18 @@ export default function SignupScreen({ navigation }) {
     setIsSubmitting(true);
     try {
       await signUp({ name: name.trim(), email: email.trim(), password });
+    } catch (requestError) {
+      setError(authErrorMessage(requestError));
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleGoogleSignIn() {
+    setError('');
+    setIsSubmitting(true);
+    try {
+      await signInWithGoogle();
     } catch (requestError) {
       setError(authErrorMessage(requestError));
     } finally {
@@ -48,8 +60,8 @@ export default function SignupScreen({ navigation }) {
             <Text style={{ color: colors.muted, fontSize: 13 }}>Already have an account? </Text>
             <Pressable onPress={() => navigation.navigate('Login')}><Text style={{ color: colors.primary, fontSize: 13, fontWeight: '700' }}>Sign in</Text></Pressable>
           </View>
-          <Pressable onPress={() => Alert.alert('Google sign-in', 'Google sign-in will be connected in a later milestone.')} style={[styles.google, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-            <Text style={[styles.googleText, { color: colors.text }]}>G   Sign up with Google</Text>
+          <Pressable disabled={isSubmitting} onPress={handleGoogleSignIn} style={[styles.google, { borderColor: colors.border, backgroundColor: colors.surface, opacity: isSubmitting ? 0.6 : 1 }]}>
+            <Text style={[styles.googleText, { color: colors.text }]}>{isSubmitting ? 'Opening Google…' : 'G   Sign up with Google'}</Text>
           </Pressable>
         </ScrollView>
       </KeyboardAvoidingView>

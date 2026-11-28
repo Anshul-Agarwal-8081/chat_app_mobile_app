@@ -9,7 +9,7 @@ import { useAppTheme } from '../theme';
 
 export default function LoginScreen({ navigation }) {
   const { colors } = useAppTheme();
-  const { signIn } = useAuth();
+  const { signIn, signInWithGoogle } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -20,6 +20,18 @@ export default function LoginScreen({ navigation }) {
     setIsSubmitting(true);
     try {
       await signIn({ email: email.trim(), password });
+    } catch (requestError) {
+      setError(authErrorMessage(requestError));
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleGoogleSignIn() {
+    setError('');
+    setIsSubmitting(true);
+    try {
+      await signInWithGoogle();
     } catch (requestError) {
       setError(authErrorMessage(requestError));
     } finally {
@@ -46,7 +58,7 @@ export default function LoginScreen({ navigation }) {
           {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
           <ActionButton label={isSubmitting ? 'Signing in…' : 'Sign in'} onPress={handleSignIn} disabled={isSubmitting} style={styles.primaryButton} />
           <View style={styles.orRow}><View style={[styles.line, { backgroundColor: colors.border }]} /><Text style={[styles.orText, { color: colors.muted }]}>or</Text><View style={[styles.line, { backgroundColor: colors.border }]} /></View>
-          <ActionButton label="Continue with Google" variant="secondary" onPress={() => Alert.alert('Google sign-in', 'Google sign-in will be connected in a later milestone.')} />
+          <ActionButton label={isSubmitting ? 'Opening Google…' : 'Continue with Google'} variant="secondary" onPress={handleGoogleSignIn} disabled={isSubmitting} />
           <View style={styles.footer}>
             <Text style={{ color: colors.muted, fontSize: 13 }}>New to ConnectX? </Text>
             <Pressable onPress={() => navigation.navigate('Signup')}><Text style={{ color: colors.primary, fontSize: 13, fontWeight: '700' }}>Create account</Text></Pressable>

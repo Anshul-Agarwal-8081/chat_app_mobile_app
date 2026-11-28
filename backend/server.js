@@ -4,6 +4,7 @@ const cors = require('cors');
 const express = require('express');
 const mongoose = require('mongoose');
 const { authRoutes } = require('./routes/authRoutes');
+const { googleAuthRoutes } = require('./routes/googleAuthRoutes');
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
@@ -20,6 +21,7 @@ app.get('/api/health', (_request, response) => {
 });
 
 app.use('/api/auth', authRoutes);
+app.use('/api/auth/google', googleAuthRoutes);
 
 app.use((_request, response) => {
   response.status(404).json({ error: 'Route not found' });

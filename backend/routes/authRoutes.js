@@ -63,7 +63,7 @@ function createAuthRouter({ UserModel = User, secretProvider = getJwtSecret, aut
     try {
       const secret = secretProvider();
       const user = await UserModel.findOne({ email }).select('+passwordHash');
-      if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
+      if (!user || !user.passwordHash || !(await bcrypt.compare(password, user.passwordHash))) {
         return response.status(401).json({ error: 'Invalid email or password.' });
       }
       return response.json({ user: publicUser(user), token: accessToken(user, secret) });
@@ -87,4 +87,4 @@ function createAuthRouter({ UserModel = User, secretProvider = getJwtSecret, aut
 
 const authRoutes = createAuthRouter();
 
-module.exports = { authRoutes, createAuthRouter, publicUser };
+module.exports = { authRoutes, accessToken, createAuthRouter, publicUser };

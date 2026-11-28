@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import * as SecureStore from 'expo-secure-store';
 import api, { API_BASE_URL } from '../api/client';
+import { beginGoogleSignIn } from '../api/googleAuth';
 
 const TOKEN_KEY = 'connectx.accessToken';
 const USER_KEY = 'connectx.user';
@@ -87,13 +88,20 @@ export function AuthProvider({ children }) {
     await saveSession(response.data);
   }
 
+  async function signInWithGoogle() {
+    const session = await beginGoogleSignIn();
+    if (!session) return false;
+    await saveSession(session);
+    return true;
+  }
+
   async function logout() {
     await clearStoredSession().catch(() => {});
     setToken(null);
     setUser(null);
   }
 
-  const value = useMemo(() => ({ token, user, isLoading, signIn, signUp, logout }), [token, user, isLoading]);
+  const value = useMemo(() => ({ token, user, isLoading, signIn, signUp, signInWithGoogle, logout }), [token, user, isLoading]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
