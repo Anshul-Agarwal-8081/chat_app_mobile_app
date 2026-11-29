@@ -21,7 +21,7 @@ function shortTime(value) {
 
 export default function HomeScreen({ navigation }) {
   const { colors } = useAppTheme();
-  const { token, user } = useAuth();
+  const { token, user, socket } = useAuth();
   const [query, setQuery] = useState('');
   const [conversations, setConversations] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -37,6 +37,16 @@ export default function HomeScreen({ navigation }) {
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [token]));
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const onNewMessage = (message) => setConversations((current) => current.map((conversation) => conversation.id === message.conversationId
+      ? { ...conversation, updatedAt: message.createdAt, lastMessage: { text: message.text, senderId: message.senderId, createdAt: message.createdAt }, unreadCount: message.senderId === user?.id ? conversation.unreadCount : (conversation.unreadCount || 0) + 1 }
+      : conversation));
+    const onUnread = ({ conversationId, unreadCount }) => setConversations((current) => current.map((conversation) => conversation.id === conversationId ? { ...conversation, unreadCount } : conversation));
+    socket.on('message:new', onNewMessage); socket.on('conversation:unread', onUnread);
+    return () => { socket.off('message:new', onNewMessage); socket.off('conversation:unread', onUnread); };
+  }, [socket, user?.id]);
 
   const chats = useMemo(() => conversations.map((conversation, index) => {
     const otherUsers = conversation.participants.filter((person) => person.id !== user?.id);
@@ -56,7 +66,7 @@ export default function HomeScreen({ navigation }) {
       color: palette[index % palette.length],
       message: lastMessage ? `${senderPrefix}${lastMessage.text}` : 'Start a conversation',
       time: shortTime(lastMessage?.createdAt || conversation.updatedAt),
-      unread: 0,
+      unread: conversation.unreadCount || 0,
       group: conversation.type === 'group',
     };
   }), [conversations, user?.id]);

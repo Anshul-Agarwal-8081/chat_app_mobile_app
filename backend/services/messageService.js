@@ -7,10 +7,13 @@ function messagePayload(message) {
     senderId: String(message.sender),
     recipientId: message.recipient ? String(message.recipient) : null,
     clientMessageId: message.clientMessageId || null,
+    replyToId: message.replyTo ? String(message.replyTo._id || message.replyTo) : null,
+    replyToText: message.replyTo && typeof message.replyTo === 'object' ? message.replyTo.text : null,
     text: message.text,
     createdAt: message.createdAt,
     deliveredTo: (message.deliveredTo || []).map(String),
     readBy: (message.readBy || []).map(String),
+    reactions: (message.reactions || []).map((reaction) => ({ userId: String(reaction.user?._id || reaction.user), emoji: reaction.emoji })),
   };
 }
 
@@ -20,7 +23,7 @@ function conflictError() {
   return error;
 }
 
-async function createConversationMessage({ MessageModel, conversation, senderId, text, clientMessageId }) {
+async function createConversationMessage({ MessageModel, conversation, senderId, text, clientMessageId, replyToId }) {
   if (clientMessageId) {
     const existing = await MessageModel.findOne({ sender: senderId, clientMessageId });
     if (existing) {
@@ -32,12 +35,22 @@ async function createConversationMessage({ MessageModel, conversation, senderId,
   const recipient = conversation.type === 'private'
     ? conversation.participants.find((participant) => String(participant._id || participant) !== String(senderId))
     : null;
+  let replyTo = null;
+  if (replyToId) {
+    replyTo = await MessageModel.findOne({ _id: replyToId, conversation: conversation._id });
+    if (!replyTo) {
+      const error = new Error('Reply message was not found in this conversation.');
+      error.status = 400;
+      throw error;
+    }
+  }
   try {
     const message = await MessageModel.create({
       conversation: conversation._id,
       sender: senderId,
       recipient: recipient || null,
       ...(clientMessageId ? { clientMessageId } : {}),
+      ...(replyTo ? { replyTo: replyTo._id } : {}),
       text,
       deliveredTo: [senderId],
       readBy: [senderId],

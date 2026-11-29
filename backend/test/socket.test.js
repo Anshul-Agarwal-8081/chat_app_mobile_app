@@ -24,13 +24,15 @@ const UserModel = { findById(id) { return query(users.has(String(id)) ? { _id: S
 const ConversationModel = { findById(id) { return query(String(id) === conversationId ? { _id: conversationId, type: 'private', participants: [userA, userB], save: async () => {} } : null); } };
 const MessageModel = {
   async create(fields) {
-    const message = { _id: `64d0000000000000000000${String(nextId++).padStart(2, '0')}`, createdAt: new Date(), deliveredTo: [], readBy: [], ...fields };
+    const message = { _id: `64d0000000000000000000${String(nextId++).padStart(2, '0')}`, createdAt: new Date(), deliveredTo: [], readBy: [], reactions: [], save: async function save() {}, ...fields };
     messages.push(message); return message;
   },
   findOne(filter) { return query(messages.find((message) => (!filter._id || message._id === String(filter._id)) && (!filter.clientMessageId || message.clientMessageId === filter.clientMessageId) && (!filter.conversation || message.conversation === String(filter.conversation))) || null); },
   async updateOne(filter, update) { const message = messages.find((item) => item._id === String(filter._id)); if (message) for (const key of Object.keys(update.$addToSet || {})) { const value = String(update.$addToSet[key]); if (!message[key].includes(value)) message[key].push(value); } },
   async updateMany(filter, update) { for (const message of messages) if (message.conversation === String(filter.conversation) && message._id === String(filter._id?.$in?.[0]) && message.sender !== String(filter.sender?.$ne)) for (const key of Object.keys(update.$addToSet || {})) { const value = String(update.$addToSet[key]); if (!message[key].includes(value)) message[key].push(value); } },
   find(filter) { const found = messages.filter((message) => message.conversation === String(filter.conversation) && filter._id?.$in?.includes(message._id)); return { select() { return this; }, then(resolve, reject) { return Promise.resolve(found).then(resolve, reject); } }; },
+  countDocuments(filter) { return Promise.resolve(messages.filter((message) => message.conversation === String(filter.conversation) && (!filter.sender?.$ne || message.sender !== String(filter.sender.$ne)) && (!filter.readBy?.$ne || !message.readBy.includes(String(filter.readBy.$ne)))).length); },
+  async deleteOne(filter) { const index = messages.findIndex((message) => message._id === String(filter._id) && message.conversation === String(filter.conversation) && message.sender === String(filter.sender)); if (index < 0) return { deletedCount: 0 }; messages.splice(index, 1); return { deletedCount: 1 }; },
 };
 
 function waitFor(socket, event) { return new Promise((resolve) => socket.once(event, resolve)); }
@@ -73,6 +75,18 @@ test('authenticated participants exchange a persistent message once and update r
   const status = await statusEvent;
   assert.deepEqual(status.readBy, [userA, userB]);
   assert.deepEqual(status.deliveredTo, [userA, userB]);
+
+  const reactionEvent = waitFor(b, 'message:reaction');
+  const reaction = await new Promise((resolve) => a.emit('message:react', { conversationId, messageId: message.id, emoji: '❤️' }, resolve));
+  assert.equal(reaction.ok, true);
+  assert.deepEqual((await reactionEvent).reactions, [{ userId: userA, emoji: '❤️' }]);
+
+  const deletionEvent = waitFor(b, 'message:deleted');
+  const forbiddenDelete = await new Promise((resolve) => b.emit('message:delete', { conversationId, messageId: message.id }, resolve));
+  assert.equal(forbiddenDelete.ok, false);
+  const deleted = await new Promise((resolve) => a.emit('message:delete', { conversationId, messageId: message.id }, resolve));
+  assert.equal(deleted.ok, true);
+  assert.equal((await deletionEvent).messageId, message.id);
 
   const offline = waitFor(a, 'presence:update', (event) => event.userId === userB && event.online === false);
   b.disconnect();

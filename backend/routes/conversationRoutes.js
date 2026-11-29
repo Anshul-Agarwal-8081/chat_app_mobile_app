@@ -103,6 +103,11 @@ function createConversationRouter({
             senderId: String(lastMessage.sender),
             createdAt: lastMessage.createdAt,
           } : null,
+          unreadCount: await MessageModel.countDocuments({
+            conversation: conversation._id,
+            sender: { $ne: request.auth.userId },
+            readBy: { $ne: request.auth.userId },
+          }),
         };
       }));
       return response.json({ conversations: results });
@@ -132,7 +137,7 @@ function createConversationRouter({
           { createdAt: cursor.createdAt, _id: { $lt: cursor.id } },
         ];
       }
-      const page = await MessageModel.find(filter).sort({ createdAt: -1, _id: -1 }).limit(requestedLimit + 1);
+      const page = await MessageModel.find(filter).sort({ createdAt: -1, _id: -1 }).limit(requestedLimit + 1).populate('replyTo', 'text sender');
       const hasMore = page.length > requestedLimit;
       const selected = page.slice(0, requestedLimit);
       const nextCursor = hasMore && selected.length ? encodeCursor(selected[selected.length - 1]) : null;
@@ -144,22 +149,30 @@ function createConversationRouter({
     const { conversationId } = request.params;
     const text = typeof request.body?.text === 'string' ? request.body.text.trim() : '';
     const clientMessageId = request.body?.clientMessageId;
+    const replyToId = request.body?.replyToId;
     if (!mongoose.Types.ObjectId.isValid(conversationId)) return response.status(400).json({ error: 'Invalid conversation ID.' });
     if (!text || text.length > 5000) return response.status(400).json({ error: 'Message must contain 1 to 5000 characters.' });
     if (clientMessageId !== undefined && !validClientMessageId(clientMessageId)) {
       return response.status(400).json({ error: 'Invalid client message ID.' });
     }
+    if (replyToId !== undefined && replyToId !== null && !mongoose.Types.ObjectId.isValid(replyToId)) return response.status(400).json({ error: 'Invalid reply message ID.' });
 
     try {
       const conversation = await findParticipantConversation(conversationId, request.auth.userId);
       if (!conversation) return response.status(404).json({ error: 'Conversation not found.' });
       const { message, created } = await createConversationMessage({
-        MessageModel, conversation, senderId: request.auth.userId, text, clientMessageId,
+        MessageModel, conversation, senderId: request.auth.userId, text, clientMessageId, replyToId,
       });
       if (created) {
         conversation.updatedAt = message.createdAt || new Date();
         await conversation.save();
         request.app.get('io')?.to(`conversation:${conversationId}`).emit('message:new', messagePayload(message));
+        for (const participant of conversation.participants) {
+          const participantId = String(participant._id || participant);
+          if (participantId === String(request.auth.userId)) continue;
+          const unreadCount = await MessageModel.countDocuments({ conversation: conversationId, sender: { $ne: participantId }, readBy: { $ne: participantId } });
+          request.app.get('io')?.to(`user:${participantId}`).emit('conversation:unread', { conversationId, unreadCount });
+        }
       }
       return response.status(created ? 201 : 200).json({ message: messagePayload(message) });
     } catch (error) { return next(error); }
@@ -180,9 +193,26 @@ function createConversationRouter({
         return response.status(403).json({ error: 'Only the sender can delete this message.' });
       }
       await MessageModel.deleteOne({ _id: messageId, conversation: conversationId, sender: request.auth.userId });
+      request.app.get('io')?.to(`conversation:${conversationId}`).emit('message:deleted', { conversationId, messageId });
       conversation.updatedAt = new Date();
       await conversation.save();
       return response.json({ deleted: true, messageId });
+    } catch (error) { return next(error); }
+  });
+
+  router.post('/:conversationId/read', async (request, response, next) => {
+    const { conversationId } = request.params;
+    if (!mongoose.Types.ObjectId.isValid(conversationId)) return response.status(400).json({ error: 'Invalid conversation ID.' });
+    try {
+      const conversation = await findParticipantConversation(conversationId, request.auth.userId);
+      if (!conversation) return response.status(404).json({ error: 'Conversation not found.' });
+      const filter = { conversation: conversationId, sender: { $ne: request.auth.userId }, readBy: { $ne: request.auth.userId } };
+      await MessageModel.updateMany(filter, { $addToSet: { deliveredTo: request.auth.userId, readBy: request.auth.userId } });
+      const updated = await MessageModel.find({ conversation: conversationId, sender: { $ne: request.auth.userId }, readBy: request.auth.userId }).select('_id conversation deliveredTo readBy');
+      updated.forEach((message) => request.app.get('io')?.to(`conversation:${conversationId}`).emit('message:status', {
+        conversationId, messageId: String(message._id), deliveredTo: (message.deliveredTo || []).map(String), readBy: (message.readBy || []).map(String),
+      }));
+      return response.json({ markedRead: updated.length });
     } catch (error) { return next(error); }
   });
 

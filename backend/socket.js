@@ -8,6 +8,7 @@ const { createConversationMessage, messagePayload, validClientMessageId } = requ
 
 const conversationRoom = (conversationId) => `conversation:${conversationId}`;
 const userRoom = (userId) => `user:${userId}`;
+const reactionEmojis = new Set(['❤️', '😂', '👍', '😮', '😢', '🔥']);
 
 function statusPayload(message) {
   return {
@@ -98,7 +99,7 @@ function createSocketHandlers(io, {
     });
 
     socket.on('message:send', async (payload = {}, acknowledge = () => {}) => {
-      const { conversationId, clientMessageId } = payload;
+      const { conversationId, clientMessageId, replyToId } = payload;
       const text = typeof payload.text === 'string' ? payload.text.trim() : '';
       if (!mongoose.Types.ObjectId.isValid(conversationId)) return acknowledge({ ok: false, error: 'Invalid conversation ID.' });
       if (!text || text.length > 5000) return acknowledge({ ok: false, error: 'Message must contain 1 to 5000 characters.' });
@@ -109,11 +110,18 @@ function createSocketHandlers(io, {
         if (!conversation || !conversation.participants.some((participant) => String(participant._id || participant) === userId)) {
           return acknowledge({ ok: false, error: 'Conversation not found.' });
         }
-        const result = await createConversationMessage({ MessageModel, conversation, senderId: userId, text, clientMessageId });
+        if (replyToId && !mongoose.Types.ObjectId.isValid(replyToId)) return acknowledge({ ok: false, error: 'Invalid reply message ID.' });
+        const result = await createConversationMessage({ MessageModel, conversation, senderId: userId, text, clientMessageId, replyToId });
         if (result.created) {
           conversation.updatedAt = result.message.createdAt || new Date();
           await conversation.save();
           io.to(conversationRoom(conversationId)).emit('message:new', messagePayload(result.message));
+          for (const participant of conversation.participants) {
+            const participantId = String(participant._id || participant);
+            if (participantId === userId) continue;
+            const unreadCount = await MessageModel.countDocuments({ conversation: conversationId, sender: { $ne: participantId }, readBy: { $ne: participantId } });
+            io.to(userRoom(participantId)).emit('conversation:unread', { conversationId, unreadCount });
+          }
         }
         return acknowledge({ ok: true, message: messagePayload(result.message), created: result.created });
       } catch (error) {
@@ -162,6 +170,53 @@ function createSocketHandlers(io, {
       } catch {
         return acknowledge({ ok: false, error: 'Could not update read status.' });
       }
+    });
+
+    socket.on('conversation:read', async (payload = {}, acknowledge = () => {}) => {
+      const { conversationId } = payload;
+      if (!mongoose.Types.ObjectId.isValid(conversationId)) return acknowledge({ ok: false, error: 'Invalid conversation ID.' });
+      try {
+        const conversation = await ConversationModel.findById(conversationId);
+        if (!conversation || !conversation.participants.some((participant) => String(participant._id || participant) === userId)) return acknowledge({ ok: false, error: 'Conversation not found.' });
+        const filter = { conversation: conversationId, sender: { $ne: userId }, readBy: { $ne: userId } };
+        await MessageModel.updateMany(filter, { $addToSet: { deliveredTo: userId, readBy: userId } });
+        const updated = await MessageModel.find({ conversation: conversationId, sender: { $ne: userId }, readBy: userId }).select('_id conversation deliveredTo readBy');
+        updated.forEach((message) => io.to(conversationRoom(conversationId)).emit('message:status', statusPayload(message)));
+        io.to(userRoom(userId)).emit('conversation:unread', { conversationId, unreadCount: 0 });
+        return acknowledge({ ok: true, markedRead: updated.length });
+      } catch { return acknowledge({ ok: false, error: 'Could not mark conversation as read.' }); }
+    });
+
+    socket.on('message:react', async (payload = {}, acknowledge = () => {}) => {
+      const { conversationId, messageId, emoji } = payload;
+      if (!mongoose.Types.ObjectId.isValid(conversationId) || !mongoose.Types.ObjectId.isValid(messageId) || !reactionEmojis.has(emoji)) return acknowledge({ ok: false, error: 'Invalid reaction request.' });
+      try {
+        const conversation = await ConversationModel.findById(conversationId);
+        if (!conversation || !conversation.participants.some((participant) => String(participant._id || participant) === userId)) return acknowledge({ ok: false, error: 'Conversation not found.' });
+        const message = await MessageModel.findOne({ _id: messageId, conversation: conversationId });
+        if (!message) return acknowledge({ ok: false, error: 'Message not found.' });
+        const existingIndex = message.reactions.findIndex((reaction) => String(reaction.user?._id || reaction.user) === userId);
+        if (existingIndex >= 0 && message.reactions[existingIndex].emoji === emoji) message.reactions.splice(existingIndex, 1);
+        else if (existingIndex >= 0) message.reactions[existingIndex].emoji = emoji;
+        else message.reactions.push({ user: userId, emoji });
+        await message.save();
+        const update = { conversationId, messageId, reactions: message.reactions.map((reaction) => ({ userId: String(reaction.user?._id || reaction.user), emoji: reaction.emoji })) };
+        io.to(conversationRoom(conversationId)).emit('message:reaction', update);
+        return acknowledge({ ok: true, ...update });
+      } catch { return acknowledge({ ok: false, error: 'Could not update reaction.' }); }
+    });
+
+    socket.on('message:delete', async (payload = {}, acknowledge = () => {}) => {
+      const { conversationId, messageId } = payload;
+      if (!mongoose.Types.ObjectId.isValid(conversationId) || !mongoose.Types.ObjectId.isValid(messageId)) return acknowledge({ ok: false, error: 'Invalid message ID.' });
+      try {
+        const conversation = await ConversationModel.findById(conversationId);
+        if (!conversation || !conversation.participants.some((participant) => String(participant._id || participant) === userId)) return acknowledge({ ok: false, error: 'Conversation not found.' });
+        const result = await MessageModel.deleteOne({ _id: messageId, conversation: conversationId, sender: userId });
+        if (!result.deletedCount) return acknowledge({ ok: false, error: 'Only the sender can delete this message.' });
+        io.to(conversationRoom(conversationId)).emit('message:deleted', { conversationId, messageId });
+        return acknowledge({ ok: true });
+      } catch { return acknowledge({ ok: false, error: 'Could not delete message.' }); }
     });
 
     async function updateTyping(payload, typing) {

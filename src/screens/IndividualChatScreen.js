@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Avatar from '../components/Avatar';
-import { deleteMessage as deleteMessageRequest, fetchMessages, sendMessage as sendMessageRequest } from '../api/messages';
+import MessageBubble from '../components/MessageBubble';
+import { deleteMessage as deleteMessageRequest, fetchMessages, markConversationRead, sendMessage as sendMessageRequest } from '../api/messages';
 import { useAuth } from '../context/AuthContext';
 import { useAppTheme } from '../theme';
 
@@ -35,6 +36,7 @@ export default function IndividualChatScreen({ route }) {
   const [nextCursor, setNextCursor] = useState(null);
   const [peerOnline, setPeerOnline] = useState(false);
   const [peerTyping, setPeerTyping] = useState(false);
+  const [replyTo, setReplyTo] = useState(null);
   const scrollRef = useRef(null);
   const messagesRef = useRef([]);
   const pendingIdRef = useRef(null);
@@ -64,10 +66,12 @@ export default function IndividualChatScreen({ route }) {
       updateMessages(page.messages);
       setNextCursor(page.nextCursor); setHasMore(page.hasMore);
       requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: false }));
+      if (socket?.connected) socket.emit('conversation:read', { conversationId });
+      else await markConversationRead(token, conversationId).catch(() => {});
       markRead(page.messages);
     } catch (error) { setLoadError(error.response?.data?.error || 'Could not load messages. Check your connection and try again.'); }
     finally { setLoading(false); }
-  }, [conversationId, token, updateMessages, markRead]);
+  }, [conversationId, token, socket, updateMessages, markRead]);
 
   useEffect(() => { loadMessages(); }, [loadMessages]);
 
@@ -92,9 +96,12 @@ export default function IndividualChatScreen({ route }) {
     const onStatus = (status) => {
       if (status.conversationId === conversationId) updateMessages((current) => current.map((item) => item.id === status.messageId ? { ...item, deliveredTo: status.deliveredTo, readBy: status.readBy } : item));
     };
+    const onDeleted = (event) => { if (event.conversationId === conversationId) updateMessages((current) => current.filter((item) => item.id !== event.messageId)); };
+    const onReaction = (event) => { if (event.conversationId === conversationId) updateMessages((current) => current.map((item) => item.id === event.messageId ? { ...item, reactions: event.reactions } : item)); };
     const onPresence = (presence) => { if (presence.conversationId === conversationId && presence.userId === peerId) setPeerOnline(presence.online); };
     const onTyping = (event) => { if (event.conversationId === conversationId && event.userId === peerId) setPeerTyping(event.typing); };
     socket.on('connect', onConnect); socket.on('message:new', onNewMessage); socket.on('message:status', onStatus);
+    socket.on('message:deleted', onDeleted); socket.on('message:reaction', onReaction);
     socket.on('presence:update', onPresence); socket.on('typing:update', onTyping);
     if (socket.connected) onConnect();
     return () => {
@@ -102,6 +109,7 @@ export default function IndividualChatScreen({ route }) {
       socket.emit('typing:stop', { conversationId });
       socket.emit('conversation:leave', { conversationId });
       socket.off('connect', onConnect); socket.off('message:new', onNewMessage); socket.off('message:status', onStatus);
+      socket.off('message:deleted', onDeleted); socket.off('message:reaction', onReaction);
       socket.off('presence:update', onPresence); socket.off('typing:update', onTyping);
     };
   }, [socket, conversationId, peerId, user?.id, updateMessages, markRead]);
@@ -126,15 +134,15 @@ export default function IndividualChatScreen({ route }) {
     try {
       let message;
       if (socket?.connected) {
-        const result = await new Promise((resolve, reject) => socket.timeout(7000).emit('message:send', { conversationId, text, clientMessageId }, (error, response) => error ? reject(new Error('Message server did not respond.')) : response?.ok ? resolve(response.message) : reject(new Error(response?.error || 'Message could not be sent.'))));
+        const result = await new Promise((resolve, reject) => socket.timeout(7000).emit('message:send', { conversationId, text, clientMessageId, replyToId: replyTo?.id }, (error, response) => error ? reject(new Error('Message server did not respond.')) : response?.ok ? resolve(response.message) : reject(new Error(response?.error || 'Message could not be sent.'))));
         message = result;
-      } else message = await sendMessageRequest(token, conversationId, text, clientMessageId);
+      } else message = await sendMessageRequest(token, conversationId, text, clientMessageId, replyTo?.id);
       updateMessages((current) => mergeMessages(current, message));
-      pendingIdRef.current = null; setDraft('');
+      pendingIdRef.current = null; setDraft(''); setReplyTo(null);
       socket?.emit('typing:stop', { conversationId });
       requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
     } catch (error) {
-      if (messagesRef.current.some((item) => item.clientMessageId === clientMessageId)) { pendingIdRef.current = null; setDraft(''); }
+      if (messagesRef.current.some((item) => item.clientMessageId === clientMessageId)) { pendingIdRef.current = null; setDraft(''); setReplyTo(null); }
       else setActionError(error.response?.data?.error || error.message || 'Message could not be sent. Please try again.');
     } finally { setSending(false); }
   };
@@ -155,6 +163,13 @@ export default function IndividualChatScreen({ route }) {
     } },
   ]);
 
+  const reactToMessage = (message, emoji) => {
+    if (!socket?.connected) { setActionError('Reactions need an active connection.'); return; }
+    socket.emit('message:react', { conversationId, messageId: message.id, emoji }, (result) => {
+      if (!result?.ok) setActionError(result?.error || 'Could not update reaction.');
+    });
+  };
+
   return (
     <SafeAreaView edges={['bottom']} style={[styles.safe, { backgroundColor: colors.background }]}>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={86}>
@@ -171,11 +186,12 @@ export default function IndividualChatScreen({ route }) {
               const mine = message.senderId === user?.id;
               const seen = peerId && (message.readBy || []).includes(peerId);
               const delivered = peerId && (message.deliveredTo || []).includes(peerId);
-              return <View key={message.id} style={[styles.messageRow, mine && styles.myMessageRow]}><Pressable onLongPress={() => { if (mine) confirmDelete(message); }} delayLongPress={450} style={[styles.bubble, { backgroundColor: mine ? colors.primary : colors.surface, borderColor: colors.border }, mine && styles.myBubble]}><Text style={[styles.messageText, { color: mine ? '#FFFFFF' : colors.text }]}>{message.text}</Text><Text style={[styles.messageTime, { color: mine ? 'rgba(255,255,255,0.75)' : colors.muted }]}>{formatMessageTime(message.createdAt)}{mine ? `  ${seen || delivered ? '✓✓' : '✓'}` : ''}</Text></Pressable></View>;
+              return <MessageBubble key={message.id} message={{ ...message, time: formatMessageTime(message.createdAt), replyToText: message.replyToText || messages.find((item) => item.id === message.replyToId)?.text }} mine={mine} seen={seen} delivered={delivered} onReply={setReplyTo} onDelete={confirmDelete} onReact={reactToMessage} />;
             })}
           </ScrollView>
         )}
         {actionError ? <Text accessibilityRole="alert" style={styles.actionError}>{actionError}</Text> : null}
+        {replyTo ? <View style={[styles.replying, { backgroundColor: colors.surface, borderTopColor: colors.border }]}><Text numberOfLines={1} style={{ color: colors.muted, flex: 1 }}>Replying to: {replyTo.text}</Text><Pressable onPress={() => setReplyTo(null)}><Text style={{ color: colors.primary, fontWeight: '700' }}>Cancel</Text></Pressable></View> : null}
         <View style={[styles.composer, { backgroundColor: colors.surface, borderTopColor: colors.border }]}>
           <Pressable onPress={() => Alert.alert('Attachments', 'Image and document sharing will be added later.')} style={[styles.attach, { backgroundColor: colors.input }]}><Text style={{ color: colors.muted, fontSize: 21 }}>＋</Text></Pressable>
           <TextInput value={draft} onChangeText={changeDraft} placeholder="Write a message..." placeholderTextColor={colors.muted} style={[styles.input, { color: colors.text, backgroundColor: colors.input }]} onSubmitEditing={sendMessage} returnKeyType="send" editable={!loading && !loadError && !sending} maxLength={5000} />
@@ -193,4 +209,5 @@ const styles = StyleSheet.create({
   messageRow: { alignItems: 'flex-start' }, myMessageRow: { alignItems: 'flex-end' }, bubble: { maxWidth: '83%', paddingHorizontal: 14, paddingTop: 10, paddingBottom: 7, borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: 5 }, myBubble: { borderTopLeftRadius: 18, borderTopRightRadius: 5 },
   messageText: { fontSize: 14, lineHeight: 20 }, messageTime: { fontSize: 10, alignSelf: 'flex-end', marginTop: 5 }, state: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 }, stateText: { fontSize: 13, textAlign: 'center' }, retry: { paddingHorizontal: 18, paddingVertical: 10, borderRadius: 12 }, retryText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
   actionError: { color: '#B42335', textAlign: 'center', paddingHorizontal: 16, paddingVertical: 7, fontSize: 12 }, composer: { minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 12, borderTopWidth: StyleSheet.hairlineWidth }, attach: { width: 40, height: 40, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, input: { flex: 1, height: 43, borderRadius: 15, paddingHorizontal: 14, fontSize: 14 }, send: { width: 42, height: 42, borderRadius: 15, alignItems: 'center', justifyContent: 'center' }, sendText: { color: '#FFFFFF', fontSize: 18, marginLeft: 2 },
+  replying: { minHeight: 38, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, borderTopWidth: StyleSheet.hairlineWidth },
 });

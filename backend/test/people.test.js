@@ -80,7 +80,10 @@ class InMemoryMessage {
     return message;
   }
   static find(filter) {
-    let found = messages.filter((message) => String(message.conversation) === String(filter.conversation));
+    let found = messages.filter((message) => String(message.conversation) === String(filter.conversation)
+      && (!filter.sender?.$ne || String(message.sender) !== String(filter.sender.$ne))
+      && (!filter.readBy || filter.readBy.$ne === undefined || !(message.readBy || []).some((id) => String(id) === String(filter.readBy.$ne)))
+      && (!filter._id?.$in || filter._id.$in.includes(message._id)));
     if (filter.$or) {
       found = found.filter((message) => filter.$or.some((condition) => {
         if (condition.createdAt?.$lt) return message.createdAt < condition.createdAt.$lt;
@@ -94,6 +97,20 @@ class InMemoryMessage {
       && (!filter._id || item._id === String(filter._id)))
       .sort((a, b) => b.createdAt - a.createdAt)[0] || null;
     return query(message);
+  }
+  static countDocuments(filter) {
+    return Promise.resolve(messages.filter((message) => String(message.conversation) === String(filter.conversation)
+      && (!filter.sender?.$ne || String(message.sender) !== String(filter.sender.$ne))
+      && (!filter.readBy?.$ne || !(message.readBy || []).some((id) => String(id) === String(filter.readBy.$ne)))).length);
+  }
+  static async updateMany(filter, update) {
+    messages.filter((message) => String(message.conversation) === String(filter.conversation)
+      && (!filter.sender?.$ne || String(message.sender) !== String(filter.sender.$ne))
+      && (!filter.readBy?.$ne || !(message.readBy || []).some((id) => String(id) === String(filter.readBy.$ne))))
+      .forEach((message) => Object.entries(update.$addToSet || {}).forEach(([key, value]) => {
+        message[key] ||= [];
+        if (!message[key].some((id) => String(id) === String(value))) message[key].push(value);
+      }));
   }
   static async deleteOne(filter) {
     const index = messages.findIndex((message) => message._id === String(filter._id)
@@ -198,6 +215,20 @@ test('two users can find each other, edit profile, get one private conversation,
   assert.equal(earlierBody.messages[0].text, 'Hello Bailey');
   assert.equal(earlierBody.hasMore, false);
 
+  const reply = await fetch(`${baseUrl}/conversations/${conversationId}/messages`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-test-user': userAId },
+    body: JSON.stringify({ text: 'Replying here', replyToId: latestBody.messages[0].id }),
+  });
+  const replyBody = await reply.json();
+  assert.equal(reply.status, 201);
+  assert.equal(replyBody.message.replyToId, latestBody.messages[0].id);
+
+  const markedRead = await fetch(`${baseUrl}/conversations/${conversationId}/read`, { method: 'POST', headers: { 'x-test-user': userAId } });
+  assert.equal(markedRead.status, 200);
+  assert.equal((await markedRead.json()).markedRead, 1);
+  const refreshedChats = await fetch(`${baseUrl}/conversations`, { headers: { 'x-test-user': userAId } });
+  assert.equal((await refreshedChats.json()).conversations[0].unreadCount, 0);
+
   const forbiddenHistory = await fetch(`${baseUrl}/conversations/${conversationId}/messages`, { headers: { 'x-test-user': userCId } });
   assert.equal(forbiddenHistory.status, 404);
   const forbiddenDelete = await fetch(`${baseUrl}/conversations/${conversationId}/messages/${firstMessageBody.message.id}`, {
@@ -209,5 +240,5 @@ test('two users can find each other, edit profile, get one private conversation,
   });
   assert.equal(senderDelete.status, 200);
   const afterDelete = await fetch(`${baseUrl}/conversations/${conversationId}/messages`, { headers: { 'x-test-user': userAId } });
-  assert.deepEqual((await afterDelete.json()).messages.map((message) => message.text), ['Hi Alex!']);
+  assert.deepEqual((await afterDelete.json()).messages.map((message) => message.text), ['Hi Alex!', 'Replying here']);
 });
