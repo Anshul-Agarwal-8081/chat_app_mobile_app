@@ -44,7 +44,7 @@ export default function ContactsScreen({ navigation }) {
     setOpeningId(person.id);
     try {
       const conversation = await startPrivateConversation(token, person.id);
-      navigation.navigate('IndividualChat', { chatId: conversation.id, name: person.name, userId: person.id });
+      navigation.navigate('IndividualChat', { chatId: conversation.id, name: person.name, userId: person.id, avatarUrl: person.avatarUrl });
     } catch (requestError) {
       Alert.alert('Could not start chat', requestError.response?.data?.error || 'Please try again.');
     } finally { setOpeningId(null); }

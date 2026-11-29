@@ -49,6 +49,8 @@ export default function HomeScreen({ navigation }) {
     return {
       id: conversation.id,
       name,
+      userId: otherUsers[0]?.id,
+      avatarUrl: otherUsers[0]?.avatarUrl || '',
       initials,
       uri: conversation.type === 'private' ? otherUsers[0]?.avatarUrl : '',
       color: palette[index % palette.length],
@@ -60,7 +62,9 @@ export default function HomeScreen({ navigation }) {
   }), [conversations, user?.id]);
 
   const filteredChats = useMemo(() => chats.filter((chat) => `${chat.name} ${chat.message}`.toLowerCase().includes(query.toLowerCase())), [chats, query]);
-  const openChat = (chat) => navigation.navigate('IndividualChat', { chatId: chat.id, name: chat.name });
+  const openChat = (chat) => navigation.navigate('IndividualChat', {
+    chatId: chat.id, name: chat.name, userId: chat.userId, avatarUrl: chat.avatarUrl, initials: chat.initials,
+  });
 
   return (
     <SafeAreaView edges={['top']} style={[styles.safe, { backgroundColor: colors.background }]}>

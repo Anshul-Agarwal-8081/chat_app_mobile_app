@@ -6,22 +6,33 @@ const { createConversationRouter } = require('../routes/conversationRoutes');
 
 const userAId = '64b000000000000000000001';
 const userBId = '64b000000000000000000002';
+const userCId = '64b000000000000000000003';
 const users = [
   { _id: userAId, name: 'Alex Student', email: 'alex@college.edu', passwordHash: 'private-hash', avatarUrl: '', bio: '', save: async function save() {} },
   { _id: userBId, name: 'Bailey Student', email: 'bailey@college.edu', passwordHash: 'private-hash', avatarUrl: '', bio: '', save: async function save() {} },
+  { _id: userCId, name: 'Casey Student', email: 'casey@college.edu', passwordHash: 'private-hash', avatarUrl: '', bio: '', save: async function save() {} },
 ];
 const conversations = [];
+const messages = [];
 let nextConversationId = 1;
+let nextMessageId = 1;
 let server;
 let baseUrl;
 
 function query(value) {
+  let result = value;
   return {
     select() { return this; },
-    sort() { return this; },
-    limit() { return this; },
+    sort(specification) {
+      if (Array.isArray(result) && specification) {
+        const [[key, direction]] = Object.entries(specification);
+        result = [...result].sort((left, right) => (new Date(left[key]) - new Date(right[key])) * direction);
+      }
+      return this;
+    },
+    limit(size) { if (Array.isArray(result)) result = result.slice(0, size); return this; },
     populate() { return this; },
-    then(resolve, reject) { return Promise.resolve(value).then(resolve, reject); },
+    then(resolve, reject) { return Promise.resolve(result).then(resolve, reject); },
   };
 }
 
@@ -48,7 +59,7 @@ class InMemoryConversation {
     if (conversations.some((item) => item.privateKey === fields.privateKey)) {
       const error = new Error('duplicate private conversation'); error.code = 11000; throw error;
     }
-    const item = { _id: `conversation-${nextConversationId++}`, updatedAt: new Date(), ...fields };
+    const item = { _id: `64b0000000000000000000${String(nextConversationId++).padStart(2, '0')}`, updatedAt: new Date(), ...fields, save: async function save() {} };
     conversations.push(item);
     return item;
   }
@@ -59,7 +70,39 @@ class InMemoryConversation {
 }
 
 class InMemoryMessage {
-  static findOne() { return query(null); }
+  static async create(fields) {
+    const message = {
+      _id: `64c0000000000000000000${String(nextMessageId++).padStart(2, '0')}`,
+      createdAt: new Date(Date.now() + nextMessageId),
+      ...fields,
+    };
+    messages.push(message);
+    return message;
+  }
+  static find(filter) {
+    let found = messages.filter((message) => String(message.conversation) === String(filter.conversation));
+    if (filter.$or) {
+      found = found.filter((message) => filter.$or.some((condition) => {
+        if (condition.createdAt?.$lt) return message.createdAt < condition.createdAt.$lt;
+        return message.createdAt.getTime() === condition.createdAt.getTime() && message._id < condition._id.$lt;
+      }));
+    }
+    return query(found.sort((a, b) => b.createdAt - a.createdAt || b._id.localeCompare(a._id)));
+  }
+  static findOne(filter) {
+    const message = messages.filter((item) => String(item.conversation) === String(filter.conversation)
+      && (!filter._id || item._id === String(filter._id)))
+      .sort((a, b) => b.createdAt - a.createdAt)[0] || null;
+    return query(message);
+  }
+  static async deleteOne(filter) {
+    const index = messages.findIndex((message) => message._id === String(filter._id)
+      && String(message.conversation) === String(filter.conversation)
+      && String(message.sender) === String(filter.sender));
+    if (index < 0) return { deletedCount: 0 };
+    messages.splice(index, 1);
+    return { deletedCount: 1 };
+  }
 }
 
 before(async () => {
@@ -86,7 +129,7 @@ before(async () => {
 
 after(async () => { if (server?.listening) await new Promise((resolve) => server.close(resolve)); });
 
-test('two users can find each other, edit profile, and get one shared private conversation', async () => {
+test('two users can find each other, edit profile, get one private conversation, and exchange paginated messages', async () => {
   const missingAuth = await fetch(`${baseUrl}/users/search?q=ba`);
   assert.equal(missingAuth.status, 401);
 
@@ -128,4 +171,43 @@ test('two users can find each other, edit profile, and get one shared private co
   const chatsB = await fetch(`${baseUrl}/conversations`, { headers: { 'x-test-user': userBId } });
   assert.equal((await chatsA.json()).conversations.length, 1);
   assert.equal((await chatsB.json()).conversations.length, 1);
+
+  const conversationId = firstBody.conversation.id;
+  const send = (userId, text) => fetch(`${baseUrl}/conversations/${conversationId}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-test-user': userId },
+    body: JSON.stringify({ text }),
+  });
+  const firstMessage = await send(userAId, '  Hello Bailey  ');
+  const firstMessageBody = await firstMessage.json();
+  assert.equal(firstMessage.status, 201);
+  assert.equal(firstMessageBody.message.text, 'Hello Bailey');
+  assert.equal(firstMessageBody.message.senderId, userAId);
+  assert.equal(firstMessageBody.message.recipientId, userBId);
+  assert.ok(firstMessageBody.message.createdAt);
+  assert.equal((await send(userBId, 'Hi Alex!')).status, 201);
+  assert.equal((await send(userAId, '   ')).status, 400);
+
+  const latestPage = await fetch(`${baseUrl}/conversations/${conversationId}/messages?limit=1`, { headers: { 'x-test-user': userBId } });
+  const latestBody = await latestPage.json();
+  assert.equal(latestBody.messages.length, 1);
+  assert.equal(latestBody.messages[0].text, 'Hi Alex!');
+  assert.equal(latestBody.hasMore, true);
+  const earlierPage = await fetch(`${baseUrl}/conversations/${conversationId}/messages?limit=1&cursor=${encodeURIComponent(latestBody.nextCursor)}`, { headers: { 'x-test-user': userBId } });
+  const earlierBody = await earlierPage.json();
+  assert.equal(earlierBody.messages[0].text, 'Hello Bailey');
+  assert.equal(earlierBody.hasMore, false);
+
+  const forbiddenHistory = await fetch(`${baseUrl}/conversations/${conversationId}/messages`, { headers: { 'x-test-user': userCId } });
+  assert.equal(forbiddenHistory.status, 404);
+  const forbiddenDelete = await fetch(`${baseUrl}/conversations/${conversationId}/messages/${firstMessageBody.message.id}`, {
+    method: 'DELETE', headers: { 'x-test-user': userBId },
+  });
+  assert.equal(forbiddenDelete.status, 403);
+  const senderDelete = await fetch(`${baseUrl}/conversations/${conversationId}/messages/${firstMessageBody.message.id}`, {
+    method: 'DELETE', headers: { 'x-test-user': userAId },
+  });
+  assert.equal(senderDelete.status, 200);
+  const afterDelete = await fetch(`${baseUrl}/conversations/${conversationId}/messages`, { headers: { 'x-test-user': userAId } });
+  assert.deepEqual((await afterDelete.json()).messages.map((message) => message.text), ['Hi Alex!']);
 });
