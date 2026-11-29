@@ -6,6 +6,7 @@ const userSchema = new mongoose.Schema({
   passwordHash: { type: String, select: false },
   googleId: { type: String, unique: true, sparse: true },
   avatarUrl: { type: String, trim: true, default: '' },
+  bio: { type: String, trim: true, maxlength: 280, default: '' },
 }, { timestamps: true });
 
 module.exports = mongoose.models.User || mongoose.model('User', userSchema);

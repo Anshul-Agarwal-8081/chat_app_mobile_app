@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 import api, { API_BASE_URL } from '../api/client';
 import { beginGoogleSignIn } from '../api/googleAuth';
 
@@ -7,14 +8,36 @@ const TOKEN_KEY = 'connectx.accessToken';
 const USER_KEY = 'connectx.user';
 const AuthContext = createContext(null);
 
+async function getStoredItem(key) {
+  if (Platform.OS === 'web') return typeof window === 'undefined' ? null : window.sessionStorage.getItem(key);
+  return SecureStore.getItemAsync(key);
+}
+
+async function setStoredItem(key, value) {
+  if (Platform.OS === 'web') {
+    if (typeof window === 'undefined') throw new Error('Browser storage is unavailable.');
+    window.sessionStorage.setItem(key, value);
+    return;
+  }
+  await SecureStore.setItemAsync(key, value);
+}
+
+async function deleteStoredItem(key) {
+  if (Platform.OS === 'web') {
+    if (typeof window !== 'undefined') window.sessionStorage.removeItem(key);
+    return;
+  }
+  await SecureStore.deleteItemAsync(key);
+}
+
 function authHeaders(token) {
   return { headers: { Authorization: `Bearer ${token}` } };
 }
 
 async function clearStoredSession() {
   await Promise.all([
-    SecureStore.deleteItemAsync(TOKEN_KEY),
-    SecureStore.deleteItemAsync(USER_KEY),
+    deleteStoredItem(TOKEN_KEY),
+    deleteStoredItem(USER_KEY),
   ]);
 }
 
@@ -29,8 +52,8 @@ export function AuthProvider({ children }) {
     async function restoreSession() {
       try {
         const [savedToken, savedUser] = await Promise.all([
-          SecureStore.getItemAsync(TOKEN_KEY),
-          SecureStore.getItemAsync(USER_KEY),
+          getStoredItem(TOKEN_KEY),
+          getStoredItem(USER_KEY),
         ]);
         if (!active || !savedToken) return;
 
@@ -44,7 +67,7 @@ export function AuthProvider({ children }) {
             const response = await api.get('/auth/me', authHeaders(savedToken));
             if (active) {
               setUser(response.data.user);
-              await SecureStore.setItemAsync(USER_KEY, JSON.stringify(response.data.user));
+              await setStoredItem(USER_KEY, JSON.stringify(response.data.user));
             }
           } catch (error) {
             if (error.response?.status === 401) {
@@ -66,8 +89,8 @@ export function AuthProvider({ children }) {
 
   async function saveSession(session) {
     try {
-      await SecureStore.setItemAsync(TOKEN_KEY, session.token);
-      await SecureStore.setItemAsync(USER_KEY, JSON.stringify(session.user));
+      await setStoredItem(TOKEN_KEY, session.token);
+      await setStoredItem(USER_KEY, JSON.stringify(session.user));
     } catch {
       await clearStoredSession().catch(() => {});
       throw new Error('Could not securely save your sign-in. Please try again.');
@@ -101,7 +124,19 @@ export function AuthProvider({ children }) {
     setUser(null);
   }
 
-  const value = useMemo(() => ({ token, user, isLoading, signIn, signUp, signInWithGoogle, logout }), [token, user, isLoading]);
+  async function updateUser(updatedUser) {
+    await setStoredItem(USER_KEY, JSON.stringify(updatedUser));
+    setUser(updatedUser);
+  }
+
+  async function refreshProfile() {
+    if (!token || !API_BASE_URL) return null;
+    const response = await api.get('/auth/me', authHeaders(token));
+    await updateUser(response.data.user);
+    return response.data.user;
+  }
+
+  const value = useMemo(() => ({ token, user, isLoading, signIn, signUp, signInWithGoogle, logout, updateUser, refreshProfile }), [token, user, isLoading]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

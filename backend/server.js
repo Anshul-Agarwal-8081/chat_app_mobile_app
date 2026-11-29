@@ -5,6 +5,8 @@ const express = require('express');
 const mongoose = require('mongoose');
 const { authRoutes } = require('./routes/authRoutes');
 const { googleAuthRoutes } = require('./routes/googleAuthRoutes');
+const { userRoutes } = require('./routes/userRoutes');
+const { conversationRoutes } = require('./routes/conversationRoutes');
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
@@ -22,6 +24,8 @@ app.get('/api/health', (_request, response) => {
 
 app.use('/api/auth', authRoutes);
 app.use('/api/auth/google', googleAuthRoutes);
+app.use('/api/users', userRoutes);
+app.use('/api/conversations', conversationRoutes);
 
 app.use((_request, response) => {
   response.status(404).json({ error: 'Route not found' });

@@ -6,7 +6,7 @@ export default function ChatItem({ chat, onPress }) {
   const { colors } = useAppTheme();
   return (
     <Pressable onPress={onPress} style={({ pressed }) => [styles.row, { backgroundColor: pressed ? colors.input : colors.surface }]}>
-      <Avatar initials={chat.initials} color={chat.color} online={chat.online} size={54} />
+      <Avatar initials={chat.initials} color={chat.color} uri={chat.uri} online={chat.online} size={54} />
       <View style={[styles.details, { borderBottomColor: colors.border }]}>
         <View style={styles.topLine}>
           <Text numberOfLines={1} style={[styles.name, { color: colors.text }]}>{chat.name}</Text>

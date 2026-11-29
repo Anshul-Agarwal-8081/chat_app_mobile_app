@@ -1,33 +1,83 @@
-import { useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Avatar from '../components/Avatar';
 import ScreenHeader from '../components/ScreenHeader';
-import { contacts } from '../data/mockData';
+import { searchUsers, startPrivateConversation } from '../api/people';
+import { useAuth } from '../context/AuthContext';
 import { useAppTheme } from '../theme';
+
+const avatarColors = ['#9B8AFB', '#53B89A', '#EA8297', '#5D9DE8', '#F19A70'];
 
 export default function ContactsScreen({ navigation }) {
   const { colors } = useAppTheme();
+  const { token } = useAuth();
   const [query, setQuery] = useState('');
-  const visibleContacts = useMemo(() => contacts.filter((contact) => contact.name.toLowerCase().includes(query.toLowerCase())), [query]);
+  const [results, setResults] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [openingId, setOpeningId] = useState(null);
+  const [error, setError] = useState('');
+  const searchSequence = useRef(0);
+
+  useEffect(() => {
+    const term = query.trim();
+    const sequence = ++searchSequence.current;
+    if (term.length < 2) {
+      setResults([]); setLoading(false); setError('');
+      return undefined;
+    }
+    setLoading(true);
+    const timer = setTimeout(() => {
+      searchUsers(token, term).then((users) => {
+        if (sequence === searchSequence.current) { setResults(users); setError(''); }
+      }).catch((requestError) => {
+        if (sequence === searchSequence.current) setError(requestError.response?.data?.error || 'Could not search users. Check your connection and try again.');
+      }).finally(() => {
+        if (sequence === searchSequence.current) setLoading(false);
+      });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [query, token]);
+
+  const openChat = async (person) => {
+    if (openingId) return;
+    setOpeningId(person.id);
+    try {
+      const conversation = await startPrivateConversation(token, person.id);
+      navigation.navigate('IndividualChat', { chatId: conversation.id, name: person.name, userId: person.id });
+    } catch (requestError) {
+      Alert.alert('Could not start chat', requestError.response?.data?.error || 'Please try again.');
+    } finally { setOpeningId(null); }
+  };
+
   return (
     <SafeAreaView edges={['top']} style={[styles.safe, { backgroundColor: colors.background }]}>
       <View style={styles.content}>
-        <ScreenHeader title="Contacts" subtitle="Find your people" action={<Pressable onPress={() => Alert.alert('Invite friends', 'Contact invites will be available in a later milestone.')} style={[styles.invite, { backgroundColor: colors.primarySoft }]}><Text style={{ color: colors.primary, fontWeight: '700', fontSize: 12 }}>Invite</Text></Pressable>} />
-        <View style={[styles.search, { backgroundColor: colors.surface, borderColor: colors.border }]}><Text style={{ color: colors.muted, fontSize: 17, marginRight: 9 }}>⌕</Text><TextInput value={query} onChangeText={setQuery} placeholder="Search contacts" placeholderTextColor={colors.muted} style={[styles.searchInput, { color: colors.text }]} /></View>
-        <Text style={[styles.section, { color: colors.muted }]}>{visibleContacts.length} CONNECTX FRIENDS</Text>
+        <ScreenHeader title="Contacts" subtitle="Find your people" />
+        <View style={[styles.search, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <Text style={{ color: colors.muted, fontSize: 17, marginRight: 9 }}>⌕</Text>
+          <TextInput value={query} onChangeText={setQuery} placeholder="Search by username or email" placeholderTextColor={colors.muted} style={[styles.searchInput, { color: colors.text }]} autoCapitalize="none" autoCorrect={false} returnKeyType="search" />
+        </View>
+        <Text style={[styles.section, { color: colors.muted }]}>{query.trim().length < 2 ? 'SEARCH CONNECTX USERS' : `${results.length} USERS FOUND`}</Text>
       </View>
-      <ScrollView showsVerticalScrollIndicator={false}>
-        {visibleContacts.map((contact) => (
-          <Pressable key={contact.id} onPress={() => navigation.navigate('IndividualChat', { chatId: contact.id, name: contact.name })} style={({ pressed }) => [styles.row, { backgroundColor: pressed ? colors.input : colors.surface }]}>
-            <Avatar initials={contact.initials} color={contact.color} size={50} />
-            <View style={[styles.rowCopy, { borderBottomColor: colors.border }]}>
-              <Text style={[styles.name, { color: colors.text }]}>{contact.name}</Text>
-              <Text style={[styles.subtitle, { color: colors.muted }]}>{contact.subtitle}</Text>
-            </View>
-            <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>Message</Text>
-          </Pressable>
-        ))}
+      {loading ? <ActivityIndicator style={styles.state} color={colors.primary} /> : null}
+      {!loading && error ? <Text style={[styles.stateText, { color: colors.muted }]}>{error}</Text> : null}
+      {!loading && !error && query.trim().length >= 2 && results.length === 0 ? <Text style={[styles.stateText, { color: colors.muted }]}>No users found. Check the spelling and try again.</Text> : null}
+      {query.trim().length < 2 ? <Text style={[styles.stateText, { color: colors.muted }]}>Search for at least 2 characters to find ConnectX users.</Text> : null}
+      <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+        {results.map((person, index) => {
+          const initials = (person.name || person.email).split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
+          return (
+            <Pressable key={person.id} onPress={() => openChat(person)} disabled={Boolean(openingId)} style={({ pressed }) => [styles.row, { backgroundColor: pressed ? colors.input : colors.surface }]}>
+              <Avatar initials={initials} uri={person.avatarUrl} color={avatarColors[index % avatarColors.length]} size={50} />
+              <View style={[styles.rowCopy, { borderBottomColor: colors.border }]}>
+                <Text numberOfLines={1} style={[styles.name, { color: colors.text }]}>{person.name}</Text>
+                <Text numberOfLines={1} style={[styles.subtitle, { color: colors.muted }]}>{person.email}</Text>
+              </View>
+              {openingId === person.id ? <ActivityIndicator color={colors.primary} /> : <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>Message</Text>}
+            </Pressable>
+          );
+        })}
       </ScrollView>
     </SafeAreaView>
   );
@@ -35,9 +85,10 @@ export default function ContactsScreen({ navigation }) {
 
 const styles = StyleSheet.create({
   safe: { flex: 1 }, content: { paddingHorizontal: 20, paddingTop: 9 },
-  invite: { height: 35, borderRadius: 12, paddingHorizontal: 13, alignItems: 'center', justifyContent: 'center' },
   search: { height: 47, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 14, paddingHorizontal: 14 },
   searchInput: { flex: 1, height: '100%', fontSize: 14 }, section: { fontSize: 10, letterSpacing: 0.9, fontWeight: '800', marginTop: 22, marginBottom: 7 },
-  row: { minHeight: 72, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20 }, rowCopy: { flex: 1, minHeight: 72, justifyContent: 'center', marginLeft: 13, marginRight: 9, borderBottomWidth: StyleSheet.hairlineWidth },
+  state: { marginTop: 24 }, stateText: { textAlign: 'center', paddingHorizontal: 28, paddingVertical: 22, fontSize: 13 },
+  row: { minHeight: 72, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20 },
+  rowCopy: { flex: 1, minHeight: 72, justifyContent: 'center', marginLeft: 13, marginRight: 9, borderBottomWidth: StyleSheet.hairlineWidth },
   name: { fontSize: 14, fontWeight: '700' }, subtitle: { fontSize: 12, marginTop: 4 },
 });

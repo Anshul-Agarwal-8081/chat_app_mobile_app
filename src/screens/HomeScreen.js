@@ -1,15 +1,65 @@
-import { useMemo, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useMemo, useState } from 'react';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import ChatList from '../components/ChatList';
 import ScreenHeader from '../components/ScreenHeader';
-import { chats } from '../data/mockData';
+import { fetchConversations } from '../api/people';
+import { useAuth } from '../context/AuthContext';
 import { useAppTheme } from '../theme';
+
+const palette = ['#9B8AFB', '#53B89A', '#EA8297', '#5D9DE8', '#F19A70'];
+
+function shortTime(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  const today = new Date();
+  return date.toDateString() === today.toDateString()
+    ? date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
 
 export default function HomeScreen({ navigation }) {
   const { colors } = useAppTheme();
+  const { token, user } = useAuth();
   const [query, setQuery] = useState('');
-  const filteredChats = useMemo(() => chats.filter((chat) => `${chat.name} ${chat.message}`.toLowerCase().includes(query.toLowerCase())), [query]);
+  const [conversations, setConversations] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    setLoading(true);
+    fetchConversations(token).then((items) => {
+      if (active) { setConversations(items); setLoadError(''); }
+    }).catch((error) => {
+      if (active) setLoadError(error.response?.data?.error || 'Could not load conversations.');
+    }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [token]));
+
+  const chats = useMemo(() => conversations.map((conversation, index) => {
+    const otherUsers = conversation.participants.filter((person) => person.id !== user?.id);
+    const name = conversation.type === 'group'
+      ? conversation.title || 'Group chat'
+      : otherUsers[0]?.name || 'ConnectX user';
+    const lastMessage = conversation.lastMessage;
+    const senderPrefix = lastMessage?.senderId === user?.id ? 'You: ' : '';
+    const initials = name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
+    return {
+      id: conversation.id,
+      name,
+      initials,
+      uri: conversation.type === 'private' ? otherUsers[0]?.avatarUrl : '',
+      color: palette[index % palette.length],
+      message: lastMessage ? `${senderPrefix}${lastMessage.text}` : 'Start a conversation',
+      time: shortTime(lastMessage?.createdAt || conversation.updatedAt),
+      unread: 0,
+      group: conversation.type === 'group',
+    };
+  }), [conversations, user?.id]);
+
+  const filteredChats = useMemo(() => chats.filter((chat) => `${chat.name} ${chat.message}`.toLowerCase().includes(query.toLowerCase())), [chats, query]);
   const openChat = (chat) => navigation.navigate('IndividualChat', { chatId: chat.id, name: chat.name });
 
   return (
@@ -18,7 +68,7 @@ export default function HomeScreen({ navigation }) {
         <ScreenHeader
           title="Chats"
           subtitle="Your campus conversations"
-          action={<Pressable onPress={() => Alert.alert('New chat', 'Choose someone from Contacts to start a conversation.')} style={[styles.addButton, { backgroundColor: colors.primarySoft }]}><Text style={{ color: colors.primary, fontSize: 24, lineHeight: 27 }}>＋</Text></Pressable>}
+          action={<Pressable onPress={() => navigation.navigate('Contacts')} style={[styles.addButton, { backgroundColor: colors.primarySoft }]}><Text style={{ color: colors.primary, fontSize: 24, lineHeight: 27 }}>＋</Text></Pressable>}
         />
         <View style={[styles.search, { backgroundColor: colors.surface, borderColor: colors.border }]}>
           <Text style={{ color: colors.muted, fontSize: 17, marginRight: 9 }}>⌕</Text>
@@ -26,6 +76,9 @@ export default function HomeScreen({ navigation }) {
         </View>
         <Text style={[styles.sectionTitle, { color: colors.muted }]}>RECENT</Text>
       </View>
+      {loading && chats.length === 0 ? <View style={styles.messageState}><ActivityIndicator color={colors.primary} /></View> : null}
+      {!loading && loadError ? <Pressable onPress={() => navigation.navigate('Contacts')} style={styles.messageState}><Text style={{ color: colors.muted, textAlign: 'center' }}>{loadError}{'\n'}Tap + to start a chat.</Text></Pressable> : null}
+      {!loading && !loadError && filteredChats.length === 0 ? <View style={styles.messageState}><Text style={{ color: colors.muted }}>{query ? 'No matching chats.' : 'Your conversations will appear here.'}</Text></View> : null}
       <ChatList data={filteredChats} onChatPress={openChat} contentContainerStyle={styles.list} />
     </SafeAreaView>
   );
@@ -36,5 +89,5 @@ const styles = StyleSheet.create({
   addButton: { width: 42, height: 42, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
   search: { height: 48, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 14, paddingHorizontal: 14 },
   searchInput: { flex: 1, height: '100%', fontSize: 14 }, sectionTitle: { fontSize: 10, fontWeight: '800', letterSpacing: 1, marginTop: 22, marginBottom: 5 },
-  list: { paddingBottom: 16 },
+  list: { paddingBottom: 16 }, messageState: { padding: 24, alignItems: 'center', justifyContent: 'center' },
 });

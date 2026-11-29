@@ -11,8 +11,10 @@ function publicUser(user) {
   return {
     id: String(user._id),
     name: user.name,
+    username: user.name,
     email: user.email,
     avatarUrl: user.avatarUrl || '',
+    bio: user.bio || '',
   };
 }
 
