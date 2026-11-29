@@ -2,14 +2,23 @@ require('dotenv').config({ path: require('node:path').join(__dirname, '.env') })
 
 const cors = require('cors');
 const express = require('express');
+const http = require('node:http');
 const mongoose = require('mongoose');
+const { Server: SocketServer } = require('socket.io');
 const { authRoutes } = require('./routes/authRoutes');
 const { googleAuthRoutes } = require('./routes/googleAuthRoutes');
 const { userRoutes } = require('./routes/userRoutes');
 const { conversationRoutes } = require('./routes/conversationRoutes');
+const { createSocketHandlers } = require('./socket');
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
+const httpServer = http.createServer(app);
+const io = new SocketServer(httpServer, {
+  cors: { origin: '*', methods: ['GET', 'POST'] },
+});
+app.set('io', io);
+createSocketHandlers(io);
 
 app.use(cors());
 app.use(express.json());
@@ -59,13 +68,14 @@ async function startServer() {
     console.warn('JWT_SECRET is missing or too short; authentication requests will fail until it is configured.');
   }
   await connectToDatabase();
-  return app.listen(port, '0.0.0.0', () => {
+  httpServer.listen(port, '0.0.0.0', () => {
     console.log(`ConnectX backend listening on port ${port}`);
   });
+  return httpServer;
 }
 
 if (require.main === module) {
   startServer();
 }
 
-module.exports = { app, connectToDatabase, startServer };
+module.exports = { app, connectToDatabase, startServer, httpServer, io };

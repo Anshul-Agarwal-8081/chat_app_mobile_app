@@ -5,20 +5,10 @@ const Message = require('../models/Message');
 const User = require('../models/User');
 const { authenticate } = require('../middleware/authenticate');
 const { publicUser } = require('./authRoutes');
+const { createConversationMessage, messagePayload, validClientMessageId } = require('../services/messageService');
 
 function privateConversationKey(firstId, secondId) {
   return [String(firstId), String(secondId)].sort().join(':');
-}
-
-function messagePayload(message) {
-  return {
-    id: String(message._id),
-    conversationId: String(message.conversation),
-    senderId: String(message.sender),
-    recipientId: message.recipient ? String(message.recipient) : null,
-    text: message.text,
-    createdAt: message.createdAt,
-  };
 }
 
 function encodeCursor(message) {
@@ -153,24 +143,25 @@ function createConversationRouter({
   router.post('/:conversationId/messages', async (request, response, next) => {
     const { conversationId } = request.params;
     const text = typeof request.body?.text === 'string' ? request.body.text.trim() : '';
+    const clientMessageId = request.body?.clientMessageId;
     if (!mongoose.Types.ObjectId.isValid(conversationId)) return response.status(400).json({ error: 'Invalid conversation ID.' });
     if (!text || text.length > 5000) return response.status(400).json({ error: 'Message must contain 1 to 5000 characters.' });
+    if (clientMessageId !== undefined && !validClientMessageId(clientMessageId)) {
+      return response.status(400).json({ error: 'Invalid client message ID.' });
+    }
 
     try {
       const conversation = await findParticipantConversation(conversationId, request.auth.userId);
       if (!conversation) return response.status(404).json({ error: 'Conversation not found.' });
-      const recipient = conversation.type === 'private'
-        ? conversation.participants.find((participant) => String(participant._id || participant) !== String(request.auth.userId))
-        : null;
-      const message = await MessageModel.create({
-        conversation: conversation._id,
-        sender: request.auth.userId,
-        recipient: recipient || null,
-        text,
+      const { message, created } = await createConversationMessage({
+        MessageModel, conversation, senderId: request.auth.userId, text, clientMessageId,
       });
-      conversation.updatedAt = message.createdAt || new Date();
-      await conversation.save();
-      return response.status(201).json({ message: messagePayload(message) });
+      if (created) {
+        conversation.updatedAt = message.createdAt || new Date();
+        await conversation.save();
+        request.app.get('io')?.to(`conversation:${conversationId}`).emit('message:new', messagePayload(message));
+      }
+      return response.status(created ? 201 : 200).json({ message: messagePayload(message) });
     } catch (error) { return next(error); }
   });
 

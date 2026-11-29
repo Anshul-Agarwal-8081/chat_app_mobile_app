@@ -9,8 +9,8 @@ export async function fetchMessages(token, conversationId, { cursor, limit = 30 
   return response.data;
 }
 
-export async function sendMessage(token, conversationId, text) {
-  const response = await api.post(`/conversations/${encodeURIComponent(conversationId)}/messages`, { text }, authConfig(token));
+export async function sendMessage(token, conversationId, text, clientMessageId) {
+  const response = await api.post(`/conversations/${encodeURIComponent(conversationId)}/messages`, { text, clientMessageId }, authConfig(token));
   return response.data.message;
 }
 

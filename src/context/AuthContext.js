@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import api, { API_BASE_URL } from '../api/client';
 import { beginGoogleSignIn } from '../api/googleAuth';
+import { connectSocket, disconnectSocket } from '../api/socket';
 
 const TOKEN_KEY = 'connectx.accessToken';
 const USER_KEY = 'connectx.user';
@@ -44,7 +45,19 @@ async function clearStoredSession() {
 export function AuthProvider({ children }) {
   const [token, setToken] = useState(null);
   const [user, setUser] = useState(null);
+  const [socket, setSocket] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
+
+  useEffect(() => {
+    if (!token) {
+      disconnectSocket();
+      setSocket(null);
+      return undefined;
+    }
+    const currentSocket = connectSocket(token);
+    setSocket(currentSocket);
+    return () => disconnectSocket(currentSocket);
+  }, [token]);
 
   useEffect(() => {
     let active = true;
@@ -136,7 +149,7 @@ export function AuthProvider({ children }) {
     return response.data.user;
   }
 
-  const value = useMemo(() => ({ token, user, isLoading, signIn, signUp, signInWithGoogle, logout, updateUser, refreshProfile }), [token, user, isLoading]);
+  const value = useMemo(() => ({ token, user, socket, isLoading, signIn, signUp, signInWithGoogle, logout, updateUser, refreshProfile }), [token, user, socket, isLoading]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
