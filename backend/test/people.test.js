@@ -229,6 +229,20 @@ test('two users can find each other, edit profile, get one private conversation,
   const refreshedChats = await fetch(`${baseUrl}/conversations`, { headers: { 'x-test-user': userAId } });
   assert.equal((await refreshedChats.json()).conversations[0].unreadCount, 0);
 
+  const shareMedia = (userId, media) => fetch(`${baseUrl}/conversations/${conversationId}/messages`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-test-user': userId },
+    body: JSON.stringify({ text: '', media }),
+  });
+  const image = { kind: 'image', url: 'https://res.cloudinary.com/demo/image/upload/connectx/campus.jpg', publicId: 'connectx/campus', filename: 'campus.jpg', mimeType: 'image/jpeg', size: 1200, format: 'jpg' };
+  const document = { kind: 'document', url: 'https://res.cloudinary.com/demo/raw/upload/connectx/notes.pdf', publicId: 'connectx/notes', filename: 'notes.pdf', mimeType: 'application/pdf', size: 900, format: 'pdf' };
+  assert.equal((await shareMedia(userAId, image)).status, 201);
+  assert.equal((await shareMedia(userBId, document)).status, 201);
+  const receivedMedia = await fetch(`${baseUrl}/conversations/${conversationId}/messages`, { headers: { 'x-test-user': userAId } });
+  const attachments = (await receivedMedia.json()).messages.filter((message) => message.media).map((message) => message.media.kind);
+  assert.deepEqual(attachments, ['image', 'document']);
+  const invalidMedia = await shareMedia(userAId, { ...image, url: 'https://example.com/file.jpg' });
+  assert.equal(invalidMedia.status, 400);
+
   const forbiddenHistory = await fetch(`${baseUrl}/conversations/${conversationId}/messages`, { headers: { 'x-test-user': userCId } });
   assert.equal(forbiddenHistory.status, 404);
   const forbiddenDelete = await fetch(`${baseUrl}/conversations/${conversationId}/messages/${firstMessageBody.message.id}`, {
@@ -240,5 +254,5 @@ test('two users can find each other, edit profile, get one private conversation,
   });
   assert.equal(senderDelete.status, 200);
   const afterDelete = await fetch(`${baseUrl}/conversations/${conversationId}/messages`, { headers: { 'x-test-user': userAId } });
-  assert.deepEqual((await afterDelete.json()).messages.map((message) => message.text), ['Hi Alex!', 'Replying here']);
+  assert.deepEqual((await afterDelete.json()).messages.map((message) => message.text), ['Hi Alex!', 'Replying here', '', '']);
 });

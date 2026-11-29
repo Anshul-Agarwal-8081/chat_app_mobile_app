@@ -41,7 +41,7 @@ export default function HomeScreen({ navigation }) {
   useEffect(() => {
     if (!socket) return undefined;
     const onNewMessage = (message) => setConversations((current) => current.map((conversation) => conversation.id === message.conversationId
-      ? { ...conversation, updatedAt: message.createdAt, lastMessage: { text: message.text, senderId: message.senderId, createdAt: message.createdAt }, unreadCount: message.senderId === user?.id ? conversation.unreadCount : (conversation.unreadCount || 0) + 1 }
+      ? { ...conversation, updatedAt: message.createdAt, lastMessage: { text: message.text, media: message.media, senderId: message.senderId, createdAt: message.createdAt }, unreadCount: message.senderId === user?.id ? conversation.unreadCount : (conversation.unreadCount || 0) + 1 }
       : conversation));
     const onUnread = ({ conversationId, unreadCount }) => setConversations((current) => current.map((conversation) => conversation.id === conversationId ? { ...conversation, unreadCount } : conversation));
     socket.on('message:new', onNewMessage); socket.on('conversation:unread', onUnread);
@@ -64,7 +64,7 @@ export default function HomeScreen({ navigation }) {
       initials,
       uri: conversation.type === 'private' ? otherUsers[0]?.avatarUrl : '',
       color: palette[index % palette.length],
-      message: lastMessage ? `${senderPrefix}${lastMessage.text}` : 'Start a conversation',
+      message: lastMessage ? `${senderPrefix}${lastMessage.text || (lastMessage.media?.kind === 'image' ? '🖼️ Image' : lastMessage.media?.filename ? `📎 ${lastMessage.media.filename}` : '')}` : 'Start a conversation',
       time: shortTime(lastMessage?.createdAt || conversation.updatedAt),
       unread: conversation.unreadCount || 0,
       group: conversation.type === 'group',

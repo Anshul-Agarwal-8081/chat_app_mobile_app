@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
 import Avatar from '../components/Avatar';
 import MessageBubble from '../components/MessageBubble';
-import { deleteMessage as deleteMessageRequest, fetchMessages, markConversationRead, sendMessage as sendMessageRequest } from '../api/messages';
+import { deleteMessage as deleteMessageRequest, fetchMessages, markConversationRead, sendMessage as sendMessageRequest, uploadChatMedia } from '../api/messages';
 import { useAuth } from '../context/AuthContext';
 import { useAppTheme } from '../theme';
 
@@ -17,6 +19,16 @@ function mergeMessages(current, incoming) {
   byId.set(incoming.id, { ...byId.get(incoming.id), ...incoming });
   return [...byId.values()].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
 }
+
+const documentMimeTypes = [
+  'application/pdf', 'text/plain', 'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+];
+const imageMimeTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const mimeFromName = (name = '') => ({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', pdf: 'application/pdf', txt: 'text/plain', doc: 'application/msword', docx: documentMimeTypes[3], xls: 'application/vnd.ms-excel', xlsx: documentMimeTypes[5], ppt: 'application/vnd.ms-powerpoint', pptx: documentMimeTypes[7] }[name.split('.').pop()?.toLowerCase()]);
+const maxMediaBytes = 10 * 1024 * 1024;
 
 export default function IndividualChatScreen({ route }) {
   const { colors } = useAppTheme();
@@ -37,6 +49,8 @@ export default function IndividualChatScreen({ route }) {
   const [peerOnline, setPeerOnline] = useState(false);
   const [peerTyping, setPeerTyping] = useState(false);
   const [replyTo, setReplyTo] = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const scrollRef = useRef(null);
   const messagesRef = useRef([]);
   const pendingIdRef = useRef(null);
@@ -125,18 +139,18 @@ export default function IndividualChatScreen({ route }) {
     finally { setLoadingEarlier(false); }
   };
 
-  const sendMessage = async () => {
+  const sendMessage = async (media = null) => {
     const text = draft.trim();
-    if (!text || sending || !conversationId) return;
+    if ((!text && !media) || sending || !conversationId) return;
     const clientMessageId = pendingIdRef.current || `m_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     pendingIdRef.current = clientMessageId;
     setSending(true); setActionError('');
     try {
       let message;
       if (socket?.connected) {
-        const result = await new Promise((resolve, reject) => socket.timeout(7000).emit('message:send', { conversationId, text, clientMessageId, replyToId: replyTo?.id }, (error, response) => error ? reject(new Error('Message server did not respond.')) : response?.ok ? resolve(response.message) : reject(new Error(response?.error || 'Message could not be sent.'))));
+        const result = await new Promise((resolve, reject) => socket.timeout(15000).emit('message:send', { conversationId, text, clientMessageId, replyToId: replyTo?.id, media }, (error, response) => error ? reject(new Error('Message server did not respond.')) : response?.ok ? resolve(response.message) : reject(new Error(response?.error || 'Message could not be sent.'))));
         message = result;
-      } else message = await sendMessageRequest(token, conversationId, text, clientMessageId, replyTo?.id);
+      } else message = await sendMessageRequest(token, conversationId, text, clientMessageId, replyTo?.id, media);
       updateMessages((current) => mergeMessages(current, message));
       pendingIdRef.current = null; setDraft(''); setReplyTo(null);
       socket?.emit('typing:stop', { conversationId });
@@ -170,6 +184,44 @@ export default function IndividualChatScreen({ route }) {
     });
   };
 
+  const uploadAndSend = async (asset, kind) => {
+    const mimeType = asset.mimeType || mimeFromName(asset.name || asset.fileName);
+    const accepted = kind === 'image' ? imageMimeTypes.has(mimeType) : documentMimeTypes.includes(mimeType);
+    if (!accepted) { setActionError('Choose a supported image or document file.'); return; }
+    if (asset.size > maxMediaBytes) { setActionError('Files must be 10 MB or smaller.'); return; }
+    setActionError(''); setUploading(true); setUploadProgress(0);
+    try {
+      const media = await uploadChatMedia(token, conversationId, {
+        uri: asset.uri, name: asset.name || asset.fileName || (kind === 'image' ? 'photo.jpg' : 'document'),
+        mimeType, file: asset.file, size: asset.size ?? asset.fileSize,
+      }, setUploadProgress);
+      await sendMessage(media);
+    } catch (error) {
+      setActionError(error.response?.data?.error || error.message || 'The file could not be uploaded.');
+    } finally { setUploading(false); setUploadProgress(0); }
+  };
+
+  const chooseImage = async () => {
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) { setActionError('Allow ConnectX to access your photo library to share an image.'); return; }
+    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.85 });
+    if (result.canceled || !result.assets?.[0]) return;
+    const asset = result.assets[0];
+    await uploadAndSend({ ...asset, name: asset.fileName || 'photo.jpg', size: asset.fileSize }, 'image');
+  };
+
+  const chooseDocument = async () => {
+    const result = await DocumentPicker.getDocumentAsync({ type: documentMimeTypes, copyToCacheDirectory: true, multiple: false });
+    if (result.canceled || !result.assets?.[0]) return;
+    await uploadAndSend(result.assets[0], 'document');
+  };
+
+  const showAttachmentOptions = () => Alert.alert('Share a file', 'Choose an attachment type', [
+    { text: 'Photo library', onPress: chooseImage },
+    { text: 'Document', onPress: chooseDocument },
+    { text: 'Cancel', style: 'cancel' },
+  ]);
+
   return (
     <SafeAreaView edges={['bottom']} style={[styles.safe, { backgroundColor: colors.background }]}>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={86}>
@@ -186,15 +238,16 @@ export default function IndividualChatScreen({ route }) {
               const mine = message.senderId === user?.id;
               const seen = peerId && (message.readBy || []).includes(peerId);
               const delivered = peerId && (message.deliveredTo || []).includes(peerId);
-              return <MessageBubble key={message.id} message={{ ...message, time: formatMessageTime(message.createdAt), replyToText: message.replyToText || messages.find((item) => item.id === message.replyToId)?.text }} mine={mine} seen={seen} delivered={delivered} onReply={setReplyTo} onDelete={confirmDelete} onReact={reactToMessage} />;
+              return <MessageBubble key={message.id} message={{ ...message, time: formatMessageTime(message.createdAt), replyToText: message.replyToText || messages.find((item) => item.id === message.replyToId)?.text }} mine={mine} seen={seen} delivered={delivered} onReply={setReplyTo} onDelete={confirmDelete} onReact={reactToMessage} onOpenMedia={(item) => Linking.openURL(item.url)} />;
             })}
           </ScrollView>
         )}
         {actionError ? <Text accessibilityRole="alert" style={styles.actionError}>{actionError}</Text> : null}
         {replyTo ? <View style={[styles.replying, { backgroundColor: colors.surface, borderTopColor: colors.border }]}><Text numberOfLines={1} style={{ color: colors.muted, flex: 1 }}>Replying to: {replyTo.text}</Text><Pressable onPress={() => setReplyTo(null)}><Text style={{ color: colors.primary, fontWeight: '700' }}>Cancel</Text></Pressable></View> : null}
+        {uploading ? <View style={styles.uploadProgress}><ActivityIndicator size="small" color={colors.primary} /><Text style={{ color: colors.muted, fontSize: 12 }}>Uploading… {uploadProgress}%</Text></View> : null}
         <View style={[styles.composer, { backgroundColor: colors.surface, borderTopColor: colors.border }]}>
-          <Pressable onPress={() => Alert.alert('Attachments', 'Image and document sharing will be added later.')} style={[styles.attach, { backgroundColor: colors.input }]}><Text style={{ color: colors.muted, fontSize: 21 }}>＋</Text></Pressable>
-          <TextInput value={draft} onChangeText={changeDraft} placeholder="Write a message..." placeholderTextColor={colors.muted} style={[styles.input, { color: colors.text, backgroundColor: colors.input }]} onSubmitEditing={sendMessage} returnKeyType="send" editable={!loading && !loadError && !sending} maxLength={5000} />
+          <Pressable disabled={uploading || sending} onPress={showAttachmentOptions} style={[styles.attach, { backgroundColor: colors.input, opacity: uploading || sending ? 0.55 : 1 }]}><Text style={{ color: colors.muted, fontSize: 21 }}>＋</Text></Pressable>
+          <TextInput value={draft} onChangeText={changeDraft} placeholder="Write a message..." placeholderTextColor={colors.muted} style={[styles.input, { color: colors.text, backgroundColor: colors.input }]} onSubmitEditing={() => sendMessage()} returnKeyType="send" editable={!loading && !loadError && !sending && !uploading} maxLength={5000} />
           <Pressable accessibilityRole="button" accessibilityLabel="Send message" disabled={!draft.trim() || sending || Boolean(loadError)} onPress={sendMessage} style={[styles.send, { backgroundColor: colors.primary, opacity: !draft.trim() || sending || loadError ? 0.55 : 1 }]}>{sending ? <ActivityIndicator color="#FFFFFF" size="small" /> : <Text style={styles.sendText}>➤</Text>}</Pressable>
         </View>
       </KeyboardAvoidingView>
@@ -210,4 +263,5 @@ const styles = StyleSheet.create({
   messageText: { fontSize: 14, lineHeight: 20 }, messageTime: { fontSize: 10, alignSelf: 'flex-end', marginTop: 5 }, state: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 }, stateText: { fontSize: 13, textAlign: 'center' }, retry: { paddingHorizontal: 18, paddingVertical: 10, borderRadius: 12 }, retryText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
   actionError: { color: '#B42335', textAlign: 'center', paddingHorizontal: 16, paddingVertical: 7, fontSize: 12 }, composer: { minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 12, borderTopWidth: StyleSheet.hairlineWidth }, attach: { width: 40, height: 40, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, input: { flex: 1, height: 43, borderRadius: 15, paddingHorizontal: 14, fontSize: 14 }, send: { width: 42, height: 42, borderRadius: 15, alignItems: 'center', justifyContent: 'center' }, sendText: { color: '#FFFFFF', fontSize: 18, marginLeft: 2 },
   replying: { minHeight: 38, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, borderTopWidth: StyleSheet.hairlineWidth },
+  uploadProgress: { minHeight: 34, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
 });

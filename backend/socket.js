@@ -4,7 +4,7 @@ const Conversation = require('./models/Conversation');
 const Message = require('./models/Message');
 const User = require('./models/User');
 const { getJwtSecret } = require('./middleware/authenticate');
-const { createConversationMessage, messagePayload, validClientMessageId } = require('./services/messageService');
+const { createConversationMessage, messagePayload, validClientMessageId, validMediaAttachment } = require('./services/messageService');
 
 const conversationRoom = (conversationId) => `conversation:${conversationId}`;
 const userRoom = (userId) => `user:${userId}`;
@@ -101,8 +101,10 @@ function createSocketHandlers(io, {
     socket.on('message:send', async (payload = {}, acknowledge = () => {}) => {
       const { conversationId, clientMessageId, replyToId } = payload;
       const text = typeof payload.text === 'string' ? payload.text.trim() : '';
+      const media = payload.media;
       if (!mongoose.Types.ObjectId.isValid(conversationId)) return acknowledge({ ok: false, error: 'Invalid conversation ID.' });
-      if (!text || text.length > 5000) return acknowledge({ ok: false, error: 'Message must contain 1 to 5000 characters.' });
+      if ((!text && !media) || text.length > 5000) return acknowledge({ ok: false, error: 'Message needs text or a valid attachment.' });
+      if (media && !validMediaAttachment(media)) return acknowledge({ ok: false, error: 'Unsupported or invalid attachment.' });
       if (!validClientMessageId(clientMessageId)) return acknowledge({ ok: false, error: 'Invalid client message ID.' });
 
       try {
@@ -111,7 +113,7 @@ function createSocketHandlers(io, {
           return acknowledge({ ok: false, error: 'Conversation not found.' });
         }
         if (replyToId && !mongoose.Types.ObjectId.isValid(replyToId)) return acknowledge({ ok: false, error: 'Invalid reply message ID.' });
-        const result = await createConversationMessage({ MessageModel, conversation, senderId: userId, text, clientMessageId, replyToId });
+        const result = await createConversationMessage({ MessageModel, conversation, senderId: userId, text, clientMessageId, replyToId, media });
         if (result.created) {
           conversation.updatedAt = result.message.createdAt || new Date();
           await conversation.save();

@@ -9,6 +9,7 @@ const { authRoutes } = require('./routes/authRoutes');
 const { googleAuthRoutes } = require('./routes/googleAuthRoutes');
 const { userRoutes } = require('./routes/userRoutes');
 const { conversationRoutes } = require('./routes/conversationRoutes');
+const { createUploadRouter } = require('./routes/uploadRoutes');
 const { createSocketHandlers } = require('./socket');
 
 const app = express();
@@ -35,6 +36,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/auth/google', googleAuthRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/conversations', conversationRoutes);
+app.use('/api/uploads', createUploadRouter());
 
 app.use((_request, response) => {
   response.status(404).json({ error: 'Route not found' });

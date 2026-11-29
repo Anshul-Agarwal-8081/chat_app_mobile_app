@@ -5,7 +5,7 @@ const Message = require('../models/Message');
 const User = require('../models/User');
 const { authenticate } = require('../middleware/authenticate');
 const { publicUser } = require('./authRoutes');
-const { createConversationMessage, messagePayload, validClientMessageId } = require('../services/messageService');
+const { createConversationMessage, messagePayload, validClientMessageId, validMediaAttachment } = require('../services/messageService');
 
 function privateConversationKey(firstId, secondId) {
   return [String(firstId), String(secondId)].sort().join(':');
@@ -91,7 +91,7 @@ function createConversationRouter({
         .populate('participants', 'name email avatarUrl bio');
       const results = await Promise.all(conversations.map(async (conversation) => {
         const lastMessage = await MessageModel.findOne({ conversation: conversation._id })
-          .sort({ createdAt: -1 }).select('text sender createdAt');
+          .sort({ createdAt: -1 }).select('text sender createdAt media');
         return {
           id: String(conversation._id),
           type: conversation.type,
@@ -100,6 +100,7 @@ function createConversationRouter({
           updatedAt: conversation.updatedAt,
           lastMessage: lastMessage ? {
             text: lastMessage.text,
+            media: lastMessage.media || null,
             senderId: String(lastMessage.sender),
             createdAt: lastMessage.createdAt,
           } : null,
@@ -150,8 +151,10 @@ function createConversationRouter({
     const text = typeof request.body?.text === 'string' ? request.body.text.trim() : '';
     const clientMessageId = request.body?.clientMessageId;
     const replyToId = request.body?.replyToId;
+    const media = request.body?.media;
     if (!mongoose.Types.ObjectId.isValid(conversationId)) return response.status(400).json({ error: 'Invalid conversation ID.' });
-    if (!text || text.length > 5000) return response.status(400).json({ error: 'Message must contain 1 to 5000 characters.' });
+    if ((!text && !media) || text.length > 5000) return response.status(400).json({ error: 'A message needs text or an attachment; text must be at most 5000 characters.' });
+    if (media && !validMediaAttachment(media)) return response.status(400).json({ error: 'Unsupported or invalid attachment.' });
     if (clientMessageId !== undefined && !validClientMessageId(clientMessageId)) {
       return response.status(400).json({ error: 'Invalid client message ID.' });
     }
@@ -161,7 +164,7 @@ function createConversationRouter({
       const conversation = await findParticipantConversation(conversationId, request.auth.userId);
       if (!conversation) return response.status(404).json({ error: 'Conversation not found.' });
       const { message, created } = await createConversationMessage({
-        MessageModel, conversation, senderId: request.auth.userId, text, clientMessageId, replyToId,
+        MessageModel, conversation, senderId: request.auth.userId, text, clientMessageId, replyToId, media,
       });
       if (created) {
         conversation.updatedAt = message.createdAt || new Date();
