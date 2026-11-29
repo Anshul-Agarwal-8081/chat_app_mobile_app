@@ -6,6 +6,7 @@ const User = require('../models/User');
 const { authenticate } = require('../middleware/authenticate');
 const { publicUser } = require('./authRoutes');
 const { createConversationMessage, messagePayload, validClientMessageId, validMediaAttachment } = require('../services/messageService');
+const { isBlockedPair } = require('../services/blocking');
 
 function privateConversationKey(firstId, secondId) {
   return [String(firstId), String(secondId)].sort().join(':');
@@ -52,6 +53,7 @@ function createConversationRouter({
     try {
       const otherUser = await UserModel.findById(otherUserId).select('_id');
       if (!otherUser) return response.status(404).json({ error: 'User not found.' });
+      if (await isBlockedPair(UserModel, currentUserId, otherUserId)) return response.status(403).json({ error: 'This private conversation is unavailable.' });
 
       const privateKey = privateConversationKey(currentUserId, otherUserId);
       let conversation = await ConversationModel.findOne({ type: 'private', privateKey });
@@ -73,7 +75,7 @@ function createConversationRouter({
           if (!conversation) throw error;
         }
       }
-      const populated = await ConversationModel.findById(conversation._id).populate('participants', 'name email avatarUrl bio');
+      const populated = await ConversationModel.findById(conversation._id).populate('participants', 'name email avatarUrl bio lastSeenAt');
       return response.status(200).json({ conversation: {
         id: String(populated._id),
         type: populated.type,
@@ -83,12 +85,120 @@ function createConversationRouter({
     } catch (error) { return next(error); }
   });
 
+  async function groupDetails(conversation) {
+    const members = await UserModel.find({ _id: { $in: conversation.participants } }).select('name email avatarUrl bio lastSeenAt');
+    return {
+      id: String(conversation._id), type: 'group', title: conversation.title,
+      createdBy: String(conversation.createdBy),
+      admins: (conversation.admins || []).map((id) => String(id._id || id)),
+      participants: members.map(publicUser), updatedAt: conversation.updatedAt,
+    };
+  }
+
+  async function findAdminGroup(conversationId, userId) {
+    if (!mongoose.Types.ObjectId.isValid(conversationId)) return { error: 400 };
+    const conversation = await ConversationModel.findById(conversationId);
+    if (!conversation || conversation.type !== 'group'
+      || !conversation.participants.some((id) => String(id._id || id) === String(userId))) return { error: 404 };
+    if (!(conversation.admins || []).some((id) => String(id._id || id) === String(userId))) return { error: 403 };
+    return { conversation };
+  }
+
+  router.post('/groups', async (request, response, next) => {
+    const title = typeof request.body?.title === 'string' ? request.body.title.trim() : '';
+    const submittedIds = request.body?.memberIds;
+    if (!title || title.length > 100) return response.status(400).json({ error: 'Group name must be between 1 and 100 characters.' });
+    if (!Array.isArray(submittedIds) || submittedIds.length < 1 || submittedIds.length > 49
+      || submittedIds.some((id) => !mongoose.Types.ObjectId.isValid(id))) return response.status(400).json({ error: 'Choose between 1 and 49 valid group members.' });
+    const memberIds = [...new Set(submittedIds.map(String))].filter((id) => id !== String(request.auth.userId));
+    if (memberIds.length === 0) return response.status(400).json({ error: 'A group needs at least one other member.' });
+    try {
+      const members = await UserModel.find({ _id: { $in: memberIds } }).select('_id');
+      if (members.length !== memberIds.length) return response.status(404).json({ error: 'One or more users were not found.' });
+      const conversation = await ConversationModel.create({
+        type: 'group', title, participants: [request.auth.userId, ...memberIds],
+        createdBy: request.auth.userId, admins: [request.auth.userId],
+      });
+      const details = await groupDetails(conversation);
+      for (const memberId of memberIds) request.app.get('io')?.to(`user:${memberId}`).emit('conversation:created', details);
+      return response.status(201).json({ group: details });
+    } catch (error) { return next(error); }
+  });
+
+  router.get('/groups/:conversationId', async (request, response, next) => {
+    const { conversationId } = request.params;
+    if (!mongoose.Types.ObjectId.isValid(conversationId)) return response.status(400).json({ error: 'Invalid group ID.' });
+    try {
+      const conversation = await ConversationModel.findById(conversationId);
+      if (!conversation || conversation.type !== 'group'
+        || !conversation.participants.some((id) => String(id._id || id) === String(request.auth.userId))) return response.status(404).json({ error: 'Group not found.' });
+      return response.json({ group: await groupDetails(conversation) });
+    } catch (error) { return next(error); }
+  });
+
+  router.patch('/groups/:conversationId', async (request, response, next) => {
+    const title = typeof request.body?.title === 'string' ? request.body.title.trim() : '';
+    if (!title || title.length > 100) return response.status(400).json({ error: 'Group name must be between 1 and 100 characters.' });
+    try {
+      const result = await findAdminGroup(request.params.conversationId, request.auth.userId);
+      if (result.error) return response.status(result.error).json({ error: result.error === 400 ? 'Invalid group ID.' : result.error === 403 ? 'Only group admins can rename this group.' : 'Group not found.' });
+      result.conversation.title = title;
+      await result.conversation.save();
+      const group = await groupDetails(result.conversation);
+      request.app.get('io')?.to(`conversation:${String(result.conversation._id)}`).emit('group:updated', group);
+      return response.json({ group });
+    } catch (error) { return next(error); }
+  });
+
+  router.post('/groups/:conversationId/members', async (request, response, next) => {
+    const { userId } = request.body || {};
+    if (!mongoose.Types.ObjectId.isValid(userId)) return response.status(400).json({ error: 'Invalid member ID.' });
+    try {
+      const result = await findAdminGroup(request.params.conversationId, request.auth.userId);
+      if (result.error) return response.status(result.error).json({ error: result.error === 400 ? 'Invalid group ID.' : result.error === 403 ? 'Only group admins can add members.' : 'Group not found.' });
+      const { conversation } = result;
+      if (conversation.participants.some((id) => String(id._id || id) === String(userId))) return response.status(409).json({ error: 'This user is already a member.' });
+      if (conversation.participants.length >= 50) return response.status(400).json({ error: 'Groups can have at most 50 members.' });
+      const member = await UserModel.findById(userId).select('_id');
+      if (!member) return response.status(404).json({ error: 'User not found.' });
+      conversation.participants.push(userId);
+      await conversation.save();
+      const group = await groupDetails(conversation);
+      const io = request.app.get('io');
+      io?.to(`user:${userId}`).emit('conversation:created', group);
+      io?.to(`conversation:${String(conversation._id)}`).emit('group:updated', group);
+      return response.json({ group });
+    } catch (error) { return next(error); }
+  });
+
+  router.delete('/groups/:conversationId/members/:userId', async (request, response, next) => {
+    const { conversationId, userId } = request.params;
+    if (!mongoose.Types.ObjectId.isValid(userId)) return response.status(400).json({ error: 'Invalid member ID.' });
+    try {
+      const result = await findAdminGroup(conversationId, request.auth.userId);
+      if (result.error) return response.status(result.error).json({ error: result.error === 400 ? 'Invalid group ID.' : result.error === 403 ? 'Only group admins can remove members.' : 'Group not found.' });
+      const { conversation } = result;
+      if (!conversation.participants.some((id) => String(id._id || id) === String(userId))) return response.status(404).json({ error: 'Member not found.' });
+      if (String(conversation.createdBy) === String(userId)) return response.status(400).json({ error: 'The group creator cannot be removed.' });
+      if (conversation.participants.length <= 2) return response.status(400).json({ error: 'A group must have at least two members.' });
+      conversation.participants = conversation.participants.filter((id) => String(id._id || id) !== String(userId));
+      conversation.admins = (conversation.admins || []).filter((id) => String(id._id || id) !== String(userId));
+      await conversation.save();
+      const io = request.app.get('io');
+      await request.app.get('socketHandlers')?.removeFromConversation(userId, conversationId);
+      io?.to(`user:${userId}`).emit('group:removed', { conversationId });
+      const group = await groupDetails(conversation);
+      io?.to(`conversation:${String(conversation._id)}`).emit('group:updated', group);
+      return response.json({ group });
+    } catch (error) { return next(error); }
+  });
+
   router.get('/', async (request, response, next) => {
     try {
       const conversations = await ConversationModel.find({ participants: request.auth.userId })
         .sort({ updatedAt: -1 })
         .limit(50)
-        .populate('participants', 'name email avatarUrl bio');
+        .populate('participants', 'name email avatarUrl bio lastSeenAt');
       const results = await Promise.all(conversations.map(async (conversation) => {
         const lastMessage = await MessageModel.findOne({ conversation: conversation._id })
           .sort({ createdAt: -1 }).select('text sender createdAt media');
@@ -163,6 +273,10 @@ function createConversationRouter({
     try {
       const conversation = await findParticipantConversation(conversationId, request.auth.userId);
       if (!conversation) return response.status(404).json({ error: 'Conversation not found.' });
+      if (conversation.type === 'private') {
+        const otherId = conversation.participants.map((participant) => String(participant._id || participant)).find((id) => id !== String(request.auth.userId));
+        if (otherId && await isBlockedPair(UserModel, request.auth.userId, otherId)) return response.status(403).json({ error: 'This private conversation is unavailable.' });
+      }
       const { message, created } = await createConversationMessage({
         MessageModel, conversation, senderId: request.auth.userId, text, clientMessageId, replyToId, media,
       });

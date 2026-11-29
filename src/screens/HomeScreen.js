@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import ChatList from '../components/ChatList';
 import ScreenHeader from '../components/ScreenHeader';
 import { fetchConversations } from '../api/people';
+import { getMutedConversationIds, getNotificationsEnabled } from '../api/preferences';
+import { showMessageNotification } from '../api/notifications';
 import { useAuth } from '../context/AuthContext';
 import { useAppTheme } from '../theme';
 
@@ -24,28 +26,51 @@ export default function HomeScreen({ navigation }) {
   const { token, user, socket } = useAuth();
   const [query, setQuery] = useState('');
   const [conversations, setConversations] = useState([]);
+  const [mutedIds, setMutedIds] = useState([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const conversationsRef = useRef([]);
+  const mutedRef = useRef(new Set());
+
+  useEffect(() => { conversationsRef.current = conversations; }, [conversations]);
+  useEffect(() => { mutedRef.current = new Set(mutedIds); }, [mutedIds]);
 
   useFocusEffect(useCallback(() => {
     let active = true;
     setLoading(true);
-    fetchConversations(token).then((items) => {
-      if (active) { setConversations(items); setLoadError(''); }
+    Promise.all([fetchConversations(token), getMutedConversationIds(user?.id)]).then(([items, muted]) => {
+      if (active) { setConversations(items); setMutedIds(muted); setLoadError(''); }
     }).catch((error) => {
       if (active) setLoadError(error.response?.data?.error || 'Could not load conversations.');
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [token]));
+  }, [token, user?.id]));
 
   useEffect(() => {
     if (!socket) return undefined;
-    const onNewMessage = (message) => setConversations((current) => current.map((conversation) => conversation.id === message.conversationId
-      ? { ...conversation, updatedAt: message.createdAt, lastMessage: { text: message.text, media: message.media, senderId: message.senderId, createdAt: message.createdAt }, unreadCount: message.senderId === user?.id ? conversation.unreadCount : (conversation.unreadCount || 0) + 1 }
-      : conversation));
+    const onNewMessage = (message) => {
+      setConversations((current) => current.map((conversation) => conversation.id === message.conversationId
+        ? { ...conversation, updatedAt: message.createdAt, lastMessage: { text: message.text, media: message.media, senderId: message.senderId, createdAt: message.createdAt }, unreadCount: message.senderId === user?.id ? conversation.unreadCount : (conversation.unreadCount || 0) + 1 }
+        : conversation).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)));
+      if (message.senderId === user?.id || mutedRef.current.has(message.conversationId)) return;
+      const rootState = navigation.getParent()?.getState();
+      const activeRoute = rootState?.routes?.[rootState.index];
+      if (activeRoute?.name === 'IndividualChat' && activeRoute.params?.chatId === message.conversationId) return;
+      const conversation = conversationsRef.current.find((item) => item.id === message.conversationId);
+      const peer = conversation?.participants?.find((person) => person.id !== user?.id);
+      const title = conversation?.type === 'group' ? conversation.title : peer?.name || 'New message';
+      const body = message.text || (message.media?.kind === 'image' ? '🖼️ Photo' : message.media?.filename ? `📎 ${message.media.filename}` : 'Sent an attachment');
+      getNotificationsEnabled(user?.id).then((enabled) => {
+        if (enabled) showMessageNotification({ messageId: message.id, conversationId: message.conversationId, title, body, isGroup: conversation?.type === 'group', userId: peer?.id, avatarUrl: peer?.avatarUrl }).catch(() => {});
+      }).catch(() => {});
+    };
     const onUnread = ({ conversationId, unreadCount }) => setConversations((current) => current.map((conversation) => conversation.id === conversationId ? { ...conversation, unreadCount } : conversation));
+    const onCreated = (conversation) => setConversations((current) => current.some((item) => item.id === conversation.id) ? current : [conversation, ...current]);
+    const onGroupUpdated = (group) => setConversations((current) => current.map((item) => item.id === group.id ? { ...item, title: group.title, participants: group.participants } : item));
+    const onRemoved = ({ conversationId }) => setConversations((current) => current.filter((item) => item.id !== conversationId));
     socket.on('message:new', onNewMessage); socket.on('conversation:unread', onUnread);
-    return () => { socket.off('message:new', onNewMessage); socket.off('conversation:unread', onUnread); };
+    socket.on('conversation:created', onCreated); socket.on('group:updated', onGroupUpdated); socket.on('group:removed', onRemoved);
+    return () => { socket.off('message:new', onNewMessage); socket.off('conversation:unread', onUnread); socket.off('conversation:created', onCreated); socket.off('group:updated', onGroupUpdated); socket.off('group:removed', onRemoved); };
   }, [socket, user?.id]);
 
   const chats = useMemo(() => conversations.map((conversation, index) => {
@@ -67,13 +92,18 @@ export default function HomeScreen({ navigation }) {
       message: lastMessage ? `${senderPrefix}${lastMessage.text || (lastMessage.media?.kind === 'image' ? '🖼️ Image' : lastMessage.media?.filename ? `📎 ${lastMessage.media.filename}` : '')}` : 'Start a conversation',
       time: shortTime(lastMessage?.createdAt || conversation.updatedAt),
       unread: conversation.unreadCount || 0,
+      muted: mutedIds.includes(conversation.id),
       group: conversation.type === 'group',
     };
-  }), [conversations, user?.id]);
+  }), [conversations, mutedIds, user?.id]);
 
   const filteredChats = useMemo(() => chats.filter((chat) => `${chat.name} ${chat.message}`.toLowerCase().includes(query.toLowerCase())), [chats, query]);
   const openChat = (chat) => navigation.navigate('IndividualChat', {
-    chatId: chat.id, name: chat.name, userId: chat.userId, avatarUrl: chat.avatarUrl, initials: chat.initials,
+    chatId: chat.id, name: chat.name, isGroup: chat.group,
+    userId: chat.group ? undefined : chat.userId,
+    avatarUrl: chat.group ? '' : chat.avatarUrl,
+    initials: chat.initials,
+    lastSeenAt: chat.group ? null : conversations.find((item) => item.id === chat.id)?.participants.find((person) => person.id === chat.userId)?.lastSeenAt,
   });
 
   return (

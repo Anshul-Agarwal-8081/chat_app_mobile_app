@@ -15,6 +15,7 @@ function publicUser(user) {
     email: user.email,
     avatarUrl: user.avatarUrl || '',
     bio: user.bio || '',
+    ...(user.lastSeenAt ? { lastSeenAt: user.lastSeenAt } : {}),
   };
 }
 

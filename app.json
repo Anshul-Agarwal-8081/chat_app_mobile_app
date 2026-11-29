@@ -6,12 +6,22 @@
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "ios": {
+      "bundleIdentifier": "com.anshulagarwal.connectx",
       "supportsTablet": true
     },
-    "android": {},
+    "android": {
+      "package": "com.anshulagarwal.connectx"
+    },
     "plugins": [
       "expo-secure-store",
-      "expo-web-browser"
-    ]
+      "expo-web-browser",
+      "expo-font"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "f25ad337-c64a-4ea0-a6bf-9d08d4288bea"
+      }
+    },
+    "owner": "anshul_1577"
   }
 }

@@ -7,6 +7,8 @@ const userSchema = new mongoose.Schema({
   googleId: { type: String, unique: true, sparse: true },
   avatarUrl: { type: String, trim: true, default: '' },
   bio: { type: String, trim: true, maxlength: 280, default: '' },
+  blockedUsers: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }], default: [] },
+  lastSeenAt: { type: Date, default: null },
 }, { timestamps: true });
 
 module.exports = mongoose.models.User || mongoose.model('User', userSchema);

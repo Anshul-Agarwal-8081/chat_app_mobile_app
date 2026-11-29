@@ -1,4 +1,5 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import Avatar from './Avatar';
 import { useAppTheme } from '../theme';
 
@@ -10,6 +11,7 @@ export default function ChatItem({ chat, onPress }) {
       <View style={[styles.details, { borderBottomColor: colors.border }]}>
         <View style={styles.topLine}>
           <Text numberOfLines={1} style={[styles.name, { color: colors.text }]}>{chat.name}</Text>
+          {chat.muted ? <Ionicons name="notifications-off-outline" size={13} color={colors.muted} /> : null}
           <Text style={[styles.time, { color: chat.unread ? colors.primary : colors.muted }]}>{chat.time}</Text>
         </View>
         <View style={styles.bottomLine}>

@@ -15,6 +15,7 @@ const conversationSchema = new mongoose.Schema({
     },
   },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  admins: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }], default: [] },
 }, { timestamps: true });
 
 conversationSchema.index({ participants: 1, updatedAt: -1 });

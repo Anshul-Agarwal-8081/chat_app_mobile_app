@@ -8,9 +8,9 @@ const userAId = '64b000000000000000000001';
 const userBId = '64b000000000000000000002';
 const userCId = '64b000000000000000000003';
 const users = [
-  { _id: userAId, name: 'Alex Student', email: 'alex@college.edu', passwordHash: 'private-hash', avatarUrl: '', bio: '', save: async function save() {} },
-  { _id: userBId, name: 'Bailey Student', email: 'bailey@college.edu', passwordHash: 'private-hash', avatarUrl: '', bio: '', save: async function save() {} },
-  { _id: userCId, name: 'Casey Student', email: 'casey@college.edu', passwordHash: 'private-hash', avatarUrl: '', bio: '', save: async function save() {} },
+  { _id: userAId, name: 'Alex Student', email: 'alex@college.edu', passwordHash: 'private-hash', avatarUrl: '', bio: '', blockedUsers: [], save: async function save() {} },
+  { _id: userBId, name: 'Bailey Student', email: 'bailey@college.edu', passwordHash: 'private-hash', avatarUrl: '', bio: '', blockedUsers: [], save: async function save() {} },
+  { _id: userCId, name: 'Casey Student', email: 'casey@college.edu', passwordHash: 'private-hash', avatarUrl: '', bio: '', blockedUsers: [], save: async function save() {} },
 ];
 const conversations = [];
 const messages = [];
@@ -39,6 +39,8 @@ function query(value) {
 class InMemoryUser {
   static findById(id) { return query(users.find((user) => String(user._id) === String(id)) || null); }
   static find(filter) {
+    if (filter._id?.$in) return query(users.filter((user) => filter._id.$in.some((id) => String(id) === String(user._id))));
+    if (!filter.$or) return query([]);
     const regexes = filter.$or.map((condition) => new RegExp(condition.name?.$regex || condition.email?.$regex, 'i'));
     const found = users.filter((user) => String(user._id) !== String(filter._id.$ne)
       && regexes.some((regex) => regex.test(user.name) || regex.test(user.email)));
@@ -131,7 +133,7 @@ before(async () => {
     request.auth = { userId };
     return next();
   };
-  app.use('/api/users', createUserRouter({ UserModel: InMemoryUser, authMiddleware: testAuth }));
+  app.use('/api/users', createUserRouter({ UserModel: InMemoryUser, ConversationModel: InMemoryConversation, authMiddleware: testAuth }));
   app.use('/api/conversations', createConversationRouter({
     UserModel: InMemoryUser,
     ConversationModel: InMemoryConversation,
@@ -255,4 +257,48 @@ test('two users can find each other, edit profile, get one private conversation,
   assert.equal(senderDelete.status, 200);
   const afterDelete = await fetch(`${baseUrl}/conversations/${conversationId}/messages`, { headers: { 'x-test-user': userAId } });
   assert.deepEqual((await afterDelete.json()).messages.map((message) => message.text), ['Hi Alex!', 'Replying here', '', '']);
+});
+
+test('three users create a group with admin-only controls and removed members lose access', async () => {
+  const request = (method, path, userId, body) => fetch(`${baseUrl}${path}`, {
+    method, headers: { 'Content-Type': 'application/json', 'x-test-user': userId },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const created = await request('POST', '/conversations/groups', userAId, { title: 'Campus project', memberIds: [userBId, userCId, userCId] });
+  const body = await created.json();
+  assert.equal(created.status, 201, JSON.stringify(body));
+  assert.equal(body.group.participants.length, 3);
+  assert.deepEqual(body.group.admins, [userAId]);
+  const groupId = body.group.id;
+
+  assert.equal((await request('PATCH', '/conversations/groups/not-a-valid-id', userAId, { title: 'Invalid' })).status, 400);
+  assert.equal((await request('POST', '/conversations/groups/not-a-valid-id/members', userAId, { userId: userCId })).status, 400);
+  assert.equal((await request('DELETE', `/conversations/groups/not-a-valid-id/members/${userCId}`, userAId)).status, 400);
+  assert.equal((await request('PATCH', `/conversations/groups/${groupId}`, userBId, { title: 'Unauthorized rename' })).status, 403);
+  assert.equal((await request('POST', `/conversations/groups/${groupId}/members`, userBId, { userId: userAId })).status, 403);
+  assert.equal((await request('DELETE', `/conversations/groups/${groupId}/members/${userCId}`, userBId)).status, 403);
+  assert.equal((await request('POST', `/conversations/groups/${groupId}/members`, userAId, { userId: userBId })).status, 409);
+  assert.equal((await request('PATCH', `/conversations/groups/${groupId}`, userAId, { title: 'Project team' })).status, 200);
+  assert.equal((await request('POST', `/conversations/${groupId}/messages`, userAId, { text: 'Group hello' })).status, 201);
+  const memberHistory = await request('GET', `/conversations/${groupId}/messages`, userBId);
+  assert.equal((await memberHistory.json()).messages[0].text, 'Group hello');
+  assert.equal((await request('DELETE', `/conversations/groups/${groupId}/members/${userCId}`, userAId)).status, 200);
+  assert.equal((await request('GET', `/conversations/${groupId}/messages`, userCId)).status, 404);
+  assert.equal((await request('POST', `/conversations/${groupId}/messages`, userCId, { text: 'I was removed' })).status, 404);
+  assert.equal((await request('POST', `/conversations/groups/${groupId}/members`, userAId, { userId: userCId })).status, 200);
+});
+
+test('blocking prevents new private interactions and can be reversed', async () => {
+  const request = (method, path, userId, body) => fetch(`${baseUrl}${path}`, {
+    method, headers: { 'Content-Type': 'application/json', 'x-test-user': userId },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  assert.equal((await request('POST', `/users/${userBId}/block`, userAId)).status, 200);
+  const blocked = await request('GET', '/users/blocked', userAId);
+  assert.deepEqual((await blocked.json()).users.map((user) => user.id), [userBId]);
+  assert.equal((await request('POST', '/conversations/private', userAId, { userId: userBId })).status, 403);
+  const privateId = conversations.find((item) => item.type === 'private')?._id;
+  if (privateId) assert.equal((await request('POST', `/conversations/${privateId}/messages`, userBId, { text: 'Blocked' })).status, 403);
+  assert.equal((await request('DELETE', `/users/${userBId}/block`, userAId)).status, 200);
+  assert.equal((await request('POST', '/conversations/private', userAId, { userId: userBId })).status, 200);
 });

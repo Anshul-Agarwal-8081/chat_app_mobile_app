@@ -5,6 +5,7 @@ const Message = require('./models/Message');
 const User = require('./models/User');
 const { getJwtSecret } = require('./middleware/authenticate');
 const { createConversationMessage, messagePayload, validClientMessageId, validMediaAttachment } = require('./services/messageService');
+const { isBlockedPair } = require('./services/blocking');
 
 const conversationRoom = (conversationId) => `conversation:${conversationId}`;
 const userRoom = (userId) => `user:${userId}`;
@@ -37,6 +38,17 @@ function createSocketHandlers(io, {
     if (rooms.size > 0) joinedRoomsByUser.set(userId, rooms);
     else joinedRoomsByUser.delete(userId);
     return { wasOfflineInRoom: count === 0, isOfflineInRoom: nextCount <= 0 };
+  }
+
+  async function removeFromConversation(userId, conversationId) {
+    const sockets = await io.in(userRoom(String(userId))).fetchSockets();
+    for (const socket of sockets) {
+      if (!socket.data.joinedConversations?.has(String(conversationId))) continue;
+      socket.data.joinedConversations.delete(String(conversationId));
+      await socket.leave(conversationRoom(conversationId));
+      const membership = trackRoomMembership(String(userId), String(conversationId), -1);
+      if (membership.isOfflineInRoom) socket.to(conversationRoom(conversationId)).emit('presence:update', { conversationId: String(conversationId), userId: String(userId), online: false, lastSeenAt: new Date() });
+    }
   }
 
   io.use(async (socket, next) => {
@@ -72,6 +84,10 @@ function createSocketHandlers(io, {
         if (!conversation || !conversation.participants.some((participant) => String(participant._id || participant) === userId)) {
           return acknowledge({ ok: false, error: 'Conversation not found.' });
         }
+        if (conversation.type === 'private') {
+          const otherId = conversation.participants.map((participant) => String(participant._id || participant)).find((participantId) => participantId !== userId);
+          if (otherId && await isBlockedPair(UserModel, userId, otherId)) return acknowledge({ ok: false, error: 'This private conversation is unavailable.' });
+        }
         const room = conversationRoom(conversationId);
         await socket.join(room);
         const normalizedConversationId = String(conversationId);
@@ -95,7 +111,7 @@ function createSocketHandlers(io, {
       socket.data.joinedConversations.delete(conversationId);
       socket.leave(conversationRoom(conversationId));
       const membership = trackRoomMembership(userId, conversationId, -1);
-      if (membership.isOfflineInRoom) socket.to(conversationRoom(conversationId)).emit('presence:update', { conversationId, userId, online: false });
+      if (membership.isOfflineInRoom) socket.to(conversationRoom(conversationId)).emit('presence:update', { conversationId, userId, online: false, lastSeenAt: new Date() });
     });
 
     socket.on('message:send', async (payload = {}, acknowledge = () => {}) => {
@@ -111,6 +127,10 @@ function createSocketHandlers(io, {
         const conversation = await ConversationModel.findById(conversationId);
         if (!conversation || !conversation.participants.some((participant) => String(participant._id || participant) === userId)) {
           return acknowledge({ ok: false, error: 'Conversation not found.' });
+        }
+        if (conversation.type === 'private') {
+          const otherId = conversation.participants.map((participant) => String(participant._id || participant)).find((participantId) => participantId !== userId);
+          if (otherId && await isBlockedPair(UserModel, userId, otherId)) return acknowledge({ ok: false, error: 'This private conversation is unavailable.' });
         }
         if (replyToId && !mongoose.Types.ObjectId.isValid(replyToId)) return acknowledge({ ok: false, error: 'Invalid reply message ID.' });
         const result = await createConversationMessage({ MessageModel, conversation, senderId: userId, text, clientMessageId, replyToId, media });
@@ -235,18 +255,19 @@ function createSocketHandlers(io, {
         currentSockets.delete(socket.id);
         if (currentSockets.size === 0) {
           socketsByUser.delete(userId);
+          UserModel.updateOne?.({ _id: userId }, { $set: { lastSeenAt: new Date() } })?.catch?.(() => {});
         }
       }
       socket.data.joinedConversations.forEach((conversationId) => {
         const membership = trackRoomMembership(userId, conversationId, -1);
         if (membership.isOfflineInRoom) {
-          socket.to(conversationRoom(conversationId)).emit('presence:update', { conversationId, userId, online: false });
+          socket.to(conversationRoom(conversationId)).emit('presence:update', { conversationId, userId, online: false, lastSeenAt: new Date() });
         }
       });
     });
   });
 
-  return { socketsByUser };
+  return { socketsByUser, removeFromConversation };
 }
 
 module.exports = { createSocketHandlers, conversationRoom, userRoom };

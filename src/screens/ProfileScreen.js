@@ -51,6 +51,10 @@ export default function ProfileScreen({ navigation }) {
     } finally { setSaving(false); }
   };
 
+  const confirmLogout = () => Alert.alert('Log out?', 'You will need to sign in again to access your conversations.', [
+    { text: 'Cancel', style: 'cancel' }, { text: 'Log out', style: 'destructive', onPress: logout },
+  ]);
+
   const field = (label, value, onChangeText, options = {}) => (
     <View style={styles.fieldWrap}>
       <Text style={[styles.fieldLabel, { color: colors.muted }]}>{label}</Text>
@@ -81,7 +85,7 @@ export default function ProfileScreen({ navigation }) {
         <View style={[styles.group, { backgroundColor: colors.surface }]}>
           <SettingsRow title="College community" subtitle="Campus members" onPress={() => Alert.alert('College community', 'Find and message ConnectX users from Contacts.')} last />
         </View>
-        <ActionButton label="Log out" variant="secondary" onPress={logout} />
+        <ActionButton label="Log out" variant="secondary" onPress={confirmLogout} />
         <Text style={[styles.version, { color: colors.muted }]}>ConnectX · Campus conversations made simple</Text>
       </ScrollView>
 

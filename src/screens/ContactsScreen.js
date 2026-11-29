@@ -3,7 +3,7 @@ import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, Text
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Avatar from '../components/Avatar';
 import ScreenHeader from '../components/ScreenHeader';
-import { searchUsers, startPrivateConversation } from '../api/people';
+import { blockUser, searchUsers, startPrivateConversation } from '../api/people';
 import { useAuth } from '../context/AuthContext';
 import { useAppTheme } from '../theme';
 
@@ -44,11 +44,18 @@ export default function ContactsScreen({ navigation }) {
     setOpeningId(person.id);
     try {
       const conversation = await startPrivateConversation(token, person.id);
-      navigation.navigate('IndividualChat', { chatId: conversation.id, name: person.name, userId: person.id, avatarUrl: person.avatarUrl });
+      navigation.navigate('IndividualChat', { chatId: conversation.id, name: person.name, userId: person.id, avatarUrl: person.avatarUrl, lastSeenAt: person.lastSeenAt });
     } catch (requestError) {
       Alert.alert('Could not start chat', requestError.response?.data?.error || 'Please try again.');
     } finally { setOpeningId(null); }
   };
+
+  const confirmBlock = (person) => Alert.alert('Block user?', `This stops new private chats between you and ${person.name}. Existing history stays available.`, [
+    { text: 'Cancel', style: 'cancel' }, { text: 'Block', style: 'destructive', onPress: async () => {
+      try { await blockUser(token, person.id); setResults((current) => current.filter((item) => item.id !== person.id)); }
+      catch (requestError) { Alert.alert('Could not block user', requestError.response?.data?.error || 'Please try again.'); }
+    } },
+  ]);
 
   return (
     <SafeAreaView edges={['top']} style={[styles.safe, { backgroundColor: colors.background }]}>
@@ -68,14 +75,17 @@ export default function ContactsScreen({ navigation }) {
         {results.map((person, index) => {
           const initials = (person.name || person.email).split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
           return (
-            <Pressable key={person.id} onPress={() => openChat(person)} disabled={Boolean(openingId)} style={({ pressed }) => [styles.row, { backgroundColor: pressed ? colors.input : colors.surface }]}>
-              <Avatar initials={initials} uri={person.avatarUrl} color={avatarColors[index % avatarColors.length]} size={50} />
-              <View style={[styles.rowCopy, { borderBottomColor: colors.border }]}>
-                <Text numberOfLines={1} style={[styles.name, { color: colors.text }]}>{person.name}</Text>
-                <Text numberOfLines={1} style={[styles.subtitle, { color: colors.muted }]}>{person.email}</Text>
-              </View>
-              {openingId === person.id ? <ActivityIndicator color={colors.primary} /> : <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>Message</Text>}
-            </Pressable>
+            <View key={person.id} style={[styles.row, { backgroundColor: colors.surface }]}>
+              <Pressable onPress={() => openChat(person)} disabled={Boolean(openingId)} style={styles.openPerson}>
+                <Avatar initials={initials} uri={person.avatarUrl} color={avatarColors[index % avatarColors.length]} size={50} />
+                <View style={[styles.rowCopy, { borderBottomColor: colors.border }]}>
+                  <Text numberOfLines={1} style={[styles.name, { color: colors.text }]}>{person.name}</Text>
+                  <Text numberOfLines={1} style={[styles.subtitle, { color: colors.muted }]}>{person.email}</Text>
+                </View>
+                {openingId === person.id ? <ActivityIndicator color={colors.primary} /> : <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>Message</Text>}
+              </Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel={`Block ${person.name}`} onPress={() => confirmBlock(person)} style={styles.blockButton}><Text style={{ color: colors.muted, fontSize: 11 }}>Block</Text></Pressable>
+            </View>
           );
         })}
       </ScrollView>
@@ -88,7 +98,7 @@ const styles = StyleSheet.create({
   search: { height: 47, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 14, paddingHorizontal: 14 },
   searchInput: { flex: 1, height: '100%', fontSize: 14 }, section: { fontSize: 10, letterSpacing: 0.9, fontWeight: '800', marginTop: 22, marginBottom: 7 },
   state: { marginTop: 24 }, stateText: { textAlign: 'center', paddingHorizontal: 28, paddingVertical: 22, fontSize: 13 },
-  row: { minHeight: 72, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20 },
+  row: { minHeight: 72, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14 }, openPerson: { flex: 1, minHeight: 72, flexDirection: 'row', alignItems: 'center' }, blockButton: { padding: 9 },
   rowCopy: { flex: 1, minHeight: 72, justifyContent: 'center', marginLeft: 13, marginRight: 9, borderBottomWidth: StyleSheet.hairlineWidth },
   name: { fontSize: 14, fontWeight: '700' }, subtitle: { fontSize: 12, marginTop: 4 },
 });

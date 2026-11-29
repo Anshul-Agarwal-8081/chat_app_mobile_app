@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
@@ -8,6 +8,7 @@ import MessageBubble from '../components/MessageBubble';
 import { deleteMessage as deleteMessageRequest, fetchMessages, markConversationRead, sendMessage as sendMessageRequest, uploadChatMedia } from '../api/messages';
 import { useAuth } from '../context/AuthContext';
 import { useAppTheme } from '../theme';
+import { setActiveConversation } from '../api/notifications';
 
 function formatMessageTime(value) {
   const date = new Date(value);
@@ -30,7 +31,7 @@ const imageMimeTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/
 const mimeFromName = (name = '') => ({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', pdf: 'application/pdf', txt: 'text/plain', doc: 'application/msword', docx: documentMimeTypes[3], xls: 'application/vnd.ms-excel', xlsx: documentMimeTypes[5], ppt: 'application/vnd.ms-powerpoint', pptx: documentMimeTypes[7] }[name.split('.').pop()?.toLowerCase()]);
 const maxMediaBytes = 10 * 1024 * 1024;
 
-export default function IndividualChatScreen({ route }) {
+export default function IndividualChatScreen({ route, navigation }) {
   const { colors } = useAppTheme();
   const { token, user, socket } = useAuth();
   const conversationId = route.params?.chatId;
@@ -42,20 +43,29 @@ export default function IndividualChatScreen({ route }) {
   const [loading, setLoading] = useState(true);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [sending, setSending] = useState(false);
+  const [failedSend, setFailedSend] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
   const [hasMore, setHasMore] = useState(false);
   const [nextCursor, setNextCursor] = useState(null);
   const [peerOnline, setPeerOnline] = useState(false);
+  const [peerLastSeen, setPeerLastSeen] = useState(route.params?.lastSeenAt || null);
   const [peerTyping, setPeerTyping] = useState(false);
   const [replyTo, setReplyTo] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [selectedMedia, setSelectedMedia] = useState(null);
   const scrollRef = useRef(null);
   const messagesRef = useRef([]);
   const pendingIdRef = useRef(null);
+  const retryMediaRef = useRef(null);
   const readIdsRef = useRef(new Set());
   const typingTimerRef = useRef(null);
+
+  useEffect(() => {
+    setActiveConversation(conversationId);
+    return () => setActiveConversation(null);
+  }, [conversationId]);
 
   const updateMessages = useCallback((updater) => {
     const next = typeof updater === 'function' ? updater(messagesRef.current) : updater;
@@ -94,7 +104,12 @@ export default function IndividualChatScreen({ route }) {
     const onConnect = () => socket.emit('conversation:join', { conversationId }, (result) => {
       if (result?.ok) {
         setPeerOnline(Boolean(peerId && result.onlineUserIds?.includes(peerId)));
-        markRead(messagesRef.current);
+        fetchMessages(token, conversationId).then((page) => {
+          updateMessages((current) => page.messages.reduce(mergeMessages, current));
+          setNextCursor(page.nextCursor); setHasMore(page.hasMore);
+          socket.emit('conversation:read', { conversationId });
+          markRead(page.messages);
+        }).catch(() => {});
       }
     });
     const onNewMessage = (message) => {
@@ -104,7 +119,7 @@ export default function IndividualChatScreen({ route }) {
         socket.emit('message:delivered', { conversationId, messageId: message.id });
         socket.emit('messages:read', { conversationId, messageIds: [message.id] });
         readIdsRef.current.add(message.id);
-      } else if (pendingIdRef.current === message.clientMessageId) pendingIdRef.current = null;
+      } else if (pendingIdRef.current?.id === message.clientMessageId) pendingIdRef.current = null;
       requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
     };
     const onStatus = (status) => {
@@ -112,10 +127,13 @@ export default function IndividualChatScreen({ route }) {
     };
     const onDeleted = (event) => { if (event.conversationId === conversationId) updateMessages((current) => current.filter((item) => item.id !== event.messageId)); };
     const onReaction = (event) => { if (event.conversationId === conversationId) updateMessages((current) => current.map((item) => item.id === event.messageId ? { ...item, reactions: event.reactions } : item)); };
-    const onPresence = (presence) => { if (presence.conversationId === conversationId && presence.userId === peerId) setPeerOnline(presence.online); };
+    const onGroupUpdated = (group) => { if (group.id === conversationId) navigation.setParams({ name: group.title }); };
+    const onGroupRemoved = (event) => { if (event.conversationId === conversationId) navigation.goBack(); };
+    const onPresence = (presence) => { if (presence.conversationId === conversationId && presence.userId === peerId) { setPeerOnline(presence.online); if (presence.lastSeenAt) setPeerLastSeen(presence.lastSeenAt); } };
     const onTyping = (event) => { if (event.conversationId === conversationId && event.userId === peerId) setPeerTyping(event.typing); };
     socket.on('connect', onConnect); socket.on('message:new', onNewMessage); socket.on('message:status', onStatus);
     socket.on('message:deleted', onDeleted); socket.on('message:reaction', onReaction);
+    socket.on('group:updated', onGroupUpdated); socket.on('group:removed', onGroupRemoved);
     socket.on('presence:update', onPresence); socket.on('typing:update', onTyping);
     if (socket.connected) onConnect();
     return () => {
@@ -124,9 +142,10 @@ export default function IndividualChatScreen({ route }) {
       socket.emit('conversation:leave', { conversationId });
       socket.off('connect', onConnect); socket.off('message:new', onNewMessage); socket.off('message:status', onStatus);
       socket.off('message:deleted', onDeleted); socket.off('message:reaction', onReaction);
+      socket.off('group:updated', onGroupUpdated); socket.off('group:removed', onGroupRemoved);
       socket.off('presence:update', onPresence); socket.off('typing:update', onTyping);
     };
-  }, [socket, conversationId, peerId, user?.id, updateMessages, markRead]);
+  }, [socket, conversationId, peerId, user?.id, token, updateMessages, markRead, route.params, navigation]);
 
   const loadEarlier = async () => {
     if (!nextCursor || loadingEarlier) return;
@@ -141,28 +160,31 @@ export default function IndividualChatScreen({ route }) {
 
   const sendMessage = async (media = null) => {
     const text = draft.trim();
-    if ((!text && !media) || sending || !conversationId) return;
-    const clientMessageId = pendingIdRef.current || `m_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-    pendingIdRef.current = clientMessageId;
+    const mediaToSend = media || retryMediaRef.current;
+    if ((!text && !mediaToSend) || sending || !conversationId) return;
+    const pending = pendingIdRef.current;
+    const clientMessageId = pending?.text === text && pending?.replyToId === replyTo?.id ? pending.id : `m_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    pendingIdRef.current = { id: clientMessageId, text, replyToId: replyTo?.id };
     setSending(true); setActionError('');
     try {
       let message;
       if (socket?.connected) {
-        const result = await new Promise((resolve, reject) => socket.timeout(15000).emit('message:send', { conversationId, text, clientMessageId, replyToId: replyTo?.id, media }, (error, response) => error ? reject(new Error('Message server did not respond.')) : response?.ok ? resolve(response.message) : reject(new Error(response?.error || 'Message could not be sent.'))));
+        const result = await new Promise((resolve, reject) => socket.timeout(15000).emit('message:send', { conversationId, text, clientMessageId, replyToId: replyTo?.id, media: mediaToSend }, (error, response) => error ? reject(new Error('Message server did not respond.')) : response?.ok ? resolve(response.message) : reject(new Error(response?.error || 'Message could not be sent.'))));
         message = result;
-      } else message = await sendMessageRequest(token, conversationId, text, clientMessageId, replyTo?.id, media);
+      } else message = await sendMessageRequest(token, conversationId, text, clientMessageId, replyTo?.id, mediaToSend);
       updateMessages((current) => mergeMessages(current, message));
-      pendingIdRef.current = null; setDraft(''); setReplyTo(null);
+      pendingIdRef.current = null; retryMediaRef.current = null; setDraft(''); setReplyTo(null); setFailedSend(false);
       socket?.emit('typing:stop', { conversationId });
       requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
     } catch (error) {
-      if (messagesRef.current.some((item) => item.clientMessageId === clientMessageId)) { pendingIdRef.current = null; setDraft(''); setReplyTo(null); }
-      else setActionError(error.response?.data?.error || error.message || 'Message could not be sent. Please try again.');
+      if (messagesRef.current.some((item) => item.clientMessageId === clientMessageId)) { pendingIdRef.current = null; retryMediaRef.current = null; setDraft(''); setReplyTo(null); setFailedSend(false); }
+      else { retryMediaRef.current = mediaToSend; setFailedSend(true); setActionError(error.response?.data?.error || error.message || 'Message could not be sent. Please try again.'); }
     } finally { setSending(false); }
   };
 
   const changeDraft = (value) => {
     setDraft(value);
+    setFailedSend(false);
     if (!socket?.connected || !conversationId) return;
     if (value.trim()) socket.emit('typing:start', { conversationId });
     clearTimeout(typingTimerRef.current);
@@ -203,17 +225,35 @@ export default function IndividualChatScreen({ route }) {
 
   const chooseImage = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) { setActionError('Allow ConnectX to access your photo library to share an image.'); return; }
+    if (!permission.granted) {
+      Alert.alert('Photo access is off', 'Allow ConnectX to access your photo library to share an image.', [
+        { text: 'Cancel', style: 'cancel' }, ...(permission.canAskAgain ? [] : [{ text: 'Open settings', onPress: () => Linking.openSettings() }]),
+      ]);
+      return;
+    }
     const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.85 });
     if (result.canceled || !result.assets?.[0]) return;
     const asset = result.assets[0];
-    await uploadAndSend({ ...asset, name: asset.fileName || 'photo.jpg', size: asset.fileSize }, 'image');
+    const mimeType = asset.mimeType || mimeFromName(asset.fileName || 'photo.jpg');
+    if (!imageMimeTypes.has(mimeType)) { setActionError('Choose a JPG, PNG, WEBP, or GIF image.'); return; }
+    if (asset.fileSize > maxMediaBytes) { setActionError('Files must be 10 MB or smaller.'); return; }
+    setSelectedMedia({ ...asset, name: asset.fileName || 'photo.jpg', size: asset.fileSize, mimeType, kind: 'image' });
   };
 
   const chooseDocument = async () => {
     const result = await DocumentPicker.getDocumentAsync({ type: documentMimeTypes, copyToCacheDirectory: true, multiple: false });
     if (result.canceled || !result.assets?.[0]) return;
-    await uploadAndSend(result.assets[0], 'document');
+    const asset = result.assets[0];
+    const mimeType = asset.mimeType || mimeFromName(asset.name);
+    if (!documentMimeTypes.includes(mimeType)) { setActionError('Choose a PDF, TXT, DOC, DOCX, XLS, XLSX, PPT, or PPTX file.'); return; }
+    if (asset.size > maxMediaBytes) { setActionError('Files must be 10 MB or smaller.'); return; }
+    setSelectedMedia({ ...asset, mimeType, kind: 'document' });
+  };
+
+  const confirmMediaSend = () => {
+    const selection = selectedMedia;
+    setSelectedMedia(null);
+    if (selection) uploadAndSend(selection, selection.kind);
   };
 
   const showAttachmentOptions = () => Alert.alert('Share a file', 'Choose an attachment type', [
@@ -227,8 +267,8 @@ export default function IndividualChatScreen({ route }) {
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={86}>
         <View style={[styles.conversationHeader, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
           <Avatar initials={initialsFor(displayName)} uri={avatarUrl} color="#537FE8" size={39} />
-          <View style={styles.person}><Text style={[styles.personName, { color: colors.text }]}>{displayName}</Text><Text style={[styles.personStatus, { color: colors.muted }]}>{peerTyping ? 'typing…' : peerOnline ? 'online' : 'ConnectX chat'}</Text></View>
-          <Pressable onPress={() => Alert.alert('Chat options', 'More chat options will be available later.')} style={styles.callButton}><Text style={{ color: colors.primary, fontSize: 20 }}>⋯</Text></Pressable>
+          <View style={styles.person}><Text style={[styles.personName, { color: colors.text }]}>{displayName}</Text><Text style={[styles.personStatus, { color: colors.muted }]}>{peerTyping ? 'typing…' : peerOnline ? 'online' : peerLastSeen ? `last seen ${new Date(peerLastSeen).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : route.params?.isGroup ? 'Group conversation' : 'ConnectX chat'}</Text></View>
+          <Pressable onPress={() => route.params?.isGroup ? navigation.navigate('GroupDetails', { groupId: conversationId }) : Alert.alert('Chat options', 'More chat options will be available later.')} style={styles.callButton}><Text style={{ color: colors.primary, fontSize: 20 }}>{route.params?.isGroup ? 'ⓘ' : '⋯'}</Text></Pressable>
         </View>
         {loadError ? <View style={styles.state}><Text style={[styles.stateText, { color: colors.muted }]}>{loadError}</Text><Pressable onPress={loadMessages} style={[styles.retry, { backgroundColor: colors.primary }]}><Text style={styles.retryText}>Try again</Text></Pressable></View> : loading ? <View style={styles.state}><ActivityIndicator color={colors.primary} /><Text style={[styles.stateText, { color: colors.muted }]}>Loading messages…</Text></View> : (
           <ScrollView ref={scrollRef} contentContainerStyle={styles.messages} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
@@ -248,9 +288,12 @@ export default function IndividualChatScreen({ route }) {
         <View style={[styles.composer, { backgroundColor: colors.surface, borderTopColor: colors.border }]}>
           <Pressable disabled={uploading || sending} onPress={showAttachmentOptions} style={[styles.attach, { backgroundColor: colors.input, opacity: uploading || sending ? 0.55 : 1 }]}><Text style={{ color: colors.muted, fontSize: 21 }}>＋</Text></Pressable>
           <TextInput value={draft} onChangeText={changeDraft} placeholder="Write a message..." placeholderTextColor={colors.muted} style={[styles.input, { color: colors.text, backgroundColor: colors.input }]} onSubmitEditing={() => sendMessage()} returnKeyType="send" editable={!loading && !loadError && !sending && !uploading} maxLength={5000} />
-          <Pressable accessibilityRole="button" accessibilityLabel="Send message" disabled={!draft.trim() || sending || Boolean(loadError)} onPress={sendMessage} style={[styles.send, { backgroundColor: colors.primary, opacity: !draft.trim() || sending || loadError ? 0.55 : 1 }]}>{sending ? <ActivityIndicator color="#FFFFFF" size="small" /> : <Text style={styles.sendText}>➤</Text>}</Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel={failedSend ? 'Retry message' : 'Send message'} disabled={(!draft.trim() && !retryMediaRef.current) || sending || Boolean(loadError)} onPress={() => sendMessage()} style={[styles.send, { backgroundColor: colors.primary, opacity: (!draft.trim() && !retryMediaRef.current) || sending || loadError ? 0.55 : 1 }]}>{sending ? <ActivityIndicator color="#FFFFFF" size="small" /> : <Text style={styles.sendText}>{failedSend ? '↻' : '➤'}</Text>}</Pressable>
         </View>
       </KeyboardAvoidingView>
+      <Modal visible={Boolean(selectedMedia)} transparent animationType="fade" onRequestClose={() => setSelectedMedia(null)}>
+        <View style={styles.previewBackdrop}><View style={[styles.previewModal, { backgroundColor: colors.surface }]}><Text style={[styles.previewTitle, { color: colors.text }]}>Preview attachment</Text>{selectedMedia?.kind === 'image' ? <Image source={{ uri: selectedMedia.uri }} resizeMode="contain" style={styles.previewImage} /> : <View style={[styles.documentPreview, { backgroundColor: colors.input }]}><Text style={{ fontSize: 34, color: colors.primary }}>▤</Text><Text numberOfLines={2} style={{ color: colors.text, textAlign: 'center' }}>{selectedMedia?.name}</Text></View>}<Text style={[styles.previewMeta, { color: colors.muted }]}>{selectedMedia?.name} · {selectedMedia?.size ? `${(selectedMedia.size / (1024 * 1024)).toFixed(1)} MB` : 'File size checked during upload'} · Max 10 MB</Text><View style={styles.previewActions}><Pressable onPress={() => setSelectedMedia(null)} style={[styles.previewButton, { borderColor: colors.border }]}><Text style={{ color: colors.text, fontWeight: '700' }}>Cancel</Text></Pressable><Pressable onPress={confirmMediaSend} style={[styles.previewButton, { backgroundColor: colors.primary, borderColor: colors.primary }]}><Text style={{ color: '#fff', fontWeight: '700' }}>Upload & send</Text></Pressable></View></View></View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -264,4 +307,5 @@ const styles = StyleSheet.create({
   actionError: { color: '#B42335', textAlign: 'center', paddingHorizontal: 16, paddingVertical: 7, fontSize: 12 }, composer: { minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 12, borderTopWidth: StyleSheet.hairlineWidth }, attach: { width: 40, height: 40, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, input: { flex: 1, height: 43, borderRadius: 15, paddingHorizontal: 14, fontSize: 14 }, send: { width: 42, height: 42, borderRadius: 15, alignItems: 'center', justifyContent: 'center' }, sendText: { color: '#FFFFFF', fontSize: 18, marginLeft: 2 },
   replying: { minHeight: 38, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, borderTopWidth: StyleSheet.hairlineWidth },
   uploadProgress: { minHeight: 34, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  previewBackdrop: { flex: 1, justifyContent: 'center', padding: 22, backgroundColor: 'rgba(0,0,0,0.4)' }, previewModal: { padding: 18, borderRadius: 20, alignItems: 'center' }, previewTitle: { fontSize: 17, fontWeight: '800', marginBottom: 12 }, previewImage: { width: '100%', height: 280, borderRadius: 12 }, documentPreview: { width: '100%', minHeight: 150, borderRadius: 13, alignItems: 'center', justifyContent: 'center', gap: 8, padding: 16 }, previewMeta: { fontSize: 11, marginTop: 10, textAlign: 'center' }, previewActions: { flexDirection: 'row', gap: 10, marginTop: 16 }, previewButton: { minHeight: 42, borderWidth: 1, borderRadius: 12, paddingHorizontal: 13, alignItems: 'center', justifyContent: 'center' },
 });

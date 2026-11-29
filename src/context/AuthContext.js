@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import * as SecureStore from 'expo-secure-store';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import api, { API_BASE_URL } from '../api/client';
 import { beginGoogleSignIn } from '../api/googleAuth';
 import { connectSocket, disconnectSocket } from '../api/socket';
@@ -56,7 +56,27 @@ export function AuthProvider({ children }) {
     }
     const currentSocket = connectSocket(token);
     setSocket(currentSocket);
-    return () => disconnectSocket(currentSocket);
+    const appStateSubscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') currentSocket?.connect();
+      else currentSocket?.disconnect();
+    });
+    return () => { appStateSubscription.remove(); disconnectSocket(currentSocket); };
+  }, [token]);
+
+  useEffect(() => {
+    if (!token) return undefined;
+    const interceptorId = api.interceptors.response.use((response) => response, async (error) => {
+      const authorization = error.config?.headers?.Authorization
+        || error.config?.headers?.authorization
+        || error.config?.headers?.get?.('Authorization');
+      if (error.response?.status === 401 && authorization === `Bearer ${token}`) {
+        await clearStoredSession().catch(() => {});
+        setToken(null);
+        setUser(null);
+      }
+      return Promise.reject(error);
+    });
+    return () => api.interceptors.response.eject(interceptorId);
   }, [token]);
 
   useEffect(() => {

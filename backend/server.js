@@ -19,7 +19,7 @@ const io = new SocketServer(httpServer, {
   cors: { origin: '*', methods: ['GET', 'POST'] },
 });
 app.set('io', io);
-createSocketHandlers(io);
+app.set('socketHandlers', createSocketHandlers(io));
 
 app.use(cors());
 app.use(express.json());
