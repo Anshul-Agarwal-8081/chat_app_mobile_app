@@ -6,6 +6,7 @@ const { authenticate } = require('../middleware/authenticate');
 const { publicUser } = require('./authRoutes');
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const expoPushTokenPattern = /^(Expo|Exponent)PushToken\[[A-Za-z0-9_-]+\]$/;
 const validImageUrl = (value) => {
   if (!value) return true;
   try { return ['https:', 'http:'].includes(new URL(value).protocol); } catch { return false; }
@@ -43,6 +44,36 @@ function createUserRouter({ UserModel = User, ConversationModel = Conversation, 
       if (avatarUrl !== undefined) user.avatarUrl = avatarUrl;
       await user.save();
       return response.json({ user: publicUser(user) });
+    } catch (error) { return next(error); }
+  });
+
+  router.put('/me/push-token', async (request, response, next) => {
+    const pushToken = typeof request.body?.token === 'string' ? request.body.token.trim() : '';
+    if (pushToken.length > 256 || !expoPushTokenPattern.test(pushToken)) {
+      return response.status(400).json({ error: 'Provide a valid Expo push token.' });
+    }
+    try {
+      const user = await UserModel.findById(request.auth.userId);
+      if (!user) return response.status(404).json({ error: 'User not found.' });
+      const tokens = (user.pushTokens || []).filter((value) => value !== pushToken);
+      tokens.push(pushToken);
+      user.pushTokens = tokens.slice(-10);
+      await user.save();
+      return response.json({ registered: true });
+    } catch (error) { return next(error); }
+  });
+
+  router.delete('/me/push-token', async (request, response, next) => {
+    const pushToken = typeof request.body?.token === 'string' ? request.body.token.trim() : '';
+    if (pushToken.length > 256 || !expoPushTokenPattern.test(pushToken)) {
+      return response.status(400).json({ error: 'Provide a valid Expo push token.' });
+    }
+    try {
+      const user = await UserModel.findById(request.auth.userId);
+      if (!user) return response.status(404).json({ error: 'User not found.' });
+      user.pushTokens = (user.pushTokens || []).filter((value) => value !== pushToken);
+      await user.save();
+      return response.json({ removed: true });
     } catch (error) { return next(error); }
   });
 

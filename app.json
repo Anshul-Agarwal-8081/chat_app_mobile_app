@@ -15,7 +15,14 @@
     "plugins": [
       "expo-secure-store",
       "expo-web-browser",
-      "expo-font"
+      "expo-font",
+      [
+        "expo-notifications",
+        {
+          "defaultChannel": "messages",
+          "color": "#537FE8"
+        }
+      ]
     ],
     "extra": {
       "eas": {

@@ -25,10 +25,11 @@ app.use(cors());
 app.use(express.json());
 
 app.get('/api/health', (_request, response) => {
-  response.json({
-    status: 'ok',
+  const databaseConnected = mongoose.connection.readyState === 1;
+  response.status(databaseConnected ? 200 : 503).json({
+    status: databaseConnected ? 'ok' : 'error',
     service: 'connectx-backend',
-    database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
+    database: databaseConnected ? 'connected' : 'disconnected',
   });
 });
 

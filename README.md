@@ -85,6 +85,8 @@ npm start
 
 Open the QR code with Expo Go. For a physical phone, configure the root API URL using the computer's LAN IP and ensure both devices can reach each other. Expo Web can use `localhost` when the browser and backend run on the same computer. After changing Expo environment values, restart Metro with its cache cleared (`npx expo start -c`).
 
+The project also has a native development client for Android push notification testing. To keep using Expo Go for local notifications, run `npx expo start --go`. To build and run the Android development APK, configure `EXPO_PUBLIC_API_URL` in the EAS `development` environment and run `eas build --platform android --profile development`. Install the APK from the EAS build page or QR code, then start Metro with `npx expo start --dev-client` and open ConnectX from the development build. Remote push tokens are skipped in Expo Go; local message notifications remain available there.
+
 ## API overview
 
 All application APIs are under `/api`:
@@ -94,12 +96,15 @@ All application APIs are under `/api`:
 - Users: `PATCH /users/me`, `GET /users/search?q=...`, `GET /users/blocked`, `GET /users/:userId`, `POST /users/:userId/block`, `DELETE /users/:userId/block`.
 - Conversations: `POST /conversations/private`, `GET /conversations`, `POST /conversations/groups`, group detail/member/rename endpoints under `/conversations/groups/:conversationId`, and message history/send/delete/read endpoints under `/conversations/:conversationId`.
 - Media: authenticated `POST /uploads` with multipart field `file` and a conversation ID.
+- Push tokens: authenticated `PUT /users/me/push-token` and `DELETE /users/me/push-token`.
 
 Protected routes require `Authorization: Bearer <JWT>`. Private and group history and message actions check conversation membership. Blocking prevents private-chat creation and message access while retaining existing history.
 
 ## Socket.IO
 
 The client authenticates with the app JWT. The server verifies membership before joining `conversation:<id>` rooms. Main events include `conversation:join`, `conversation:leave`, `conversation:read`, `message:send`, `message:new`, `message:status`, `message:delivered`, `messages:read`, `typing:start`, `typing:stop`, `typing:update`, `message:react`, `message:reaction`, `message:delete`, `message:deleted`, `conversation:unread`, and `presence:update`. REST endpoints remain available for history and offline sends.
+
+When message notifications are enabled, native builds register an Expo push token with the authenticated backend. The backend sends best-effort Expo Push Service notifications to offline conversation members; message delivery remains successful if push delivery fails. Expo Go skips remote token registration and uses the existing local notification flow.
 
 ## Data models
 
@@ -111,11 +116,24 @@ The client authenticates with the app JWT. The server verifies membership before
 
 Run backend automated tests with `cd backend && npm test`. Tests use local fake data/models and temporary localhost servers; they do not require real Atlas, Google, or Cloudinary credentials. Root checks include `npx expo-doctor` and `npx expo export --platform android`.
 
-Live Atlas signup/login, JWT profile access, and bcrypt storage were verified with a temporary account that was removed. Multiple accounts/devices are still needed to manually verify Google OAuth, Cloudinary uploads, live-device Socket.IO, permission prompts, and navigation/layout on physical iOS/Android devices. The app currently uses Expo local notifications for messages received by an active app session; remote push while suspended or terminated is not configured. Notification taps include the conversation ID and open that chat on native platforms.
+The backend suite uses fake models and temporary local listeners; it does not create production accounts. Native-device testing is still required for Google OAuth, Cloudinary uploads, live-device Socket.IO, permission prompts, and navigation/layout. Local message notifications work in Expo Go. Native builds register Expo push tokens with the backend and can receive best-effort push notifications while offline; this requires Android FCM credentials and a working deployed backend.
+
+## Deploy the backend to Render
+
+This repository is a monorepo: the Express service lives under `backend/`. Configure the existing Render **Web Service** with:
+
+- Root Directory: `backend`
+- Build Command: `npm ci`
+- Start Command: `npm start` (`node server.js`)
+- Health Check Path: `/api/health`
+
+The service must deploy the repository branch/commit that contains `backend/server.js`. That file registers the health route and mounts `/api/auth`, `/api/auth/google`, `/api/users`, `/api/conversations`, and `/api/uploads`. If Render starts another app or serves an older commit, the ConnectX endpoints return 404. The health endpoint returns HTTP 503 when MongoDB is disconnected, so Render will not consider a database-disconnected deployment healthy. Set `MONGODB_URI`, `JWT_SECRET`, `JWT_EXPIRES_IN`, the Google OAuth values, and Cloudinary values in the Render dashboard; never put them in `render.yaml` or the mobile app. Configure MongoDB Atlas network access for the Render service's outbound IPs.
 
 ## Android APK and iOS distribution builds
 
 The EAS production profile in `eas.json` creates an installable Android APK and an iOS App Store build. The configured Android package and iOS bundle identifier are `com.anshulagarwal.connectx`; confirm that the identifiers are available in your Play Console and Apple Developer account before publishing. The Expo SDK and React Native versions are unchanged.
+
+Android remote push also requires a Firebase Android app for the same package ID, its `google-services.json` configured as `android.googleServicesFile`, and an FCM v1 service account key added to the EAS project credentials. Firebase is only used as Android's push transport; ConnectX data and backend remain on Express and MongoDB.
 
 Before building:
 
@@ -125,7 +143,7 @@ Before building:
 4. Run `npx eas-cli build --platform android --profile production` for the APK. EAS supplies Android signing for the build; the resulting build page contains the APK download link. Download the APK onto an Android device, allow installation from the browser/files app when prompted, then open the downloaded APK to install.
 5. For iOS, set up an Apple Developer account and provide Apple credentials to EAS when prompted. Run `npx eas-cli build --platform ios --profile production`; this creates a signed App Store/TestFlight IPA when signing is configured. To distribute through TestFlight, create/configure the app record in App Store Connect and upload/submit the EAS build with Apple's required metadata. An IPA requires valid signing and is not a universal sideloadable iPhone installer.
 
-This workspace is linked to EAS project `@anshul_1577/connectx`. The configured public Render host currently returns HTTP 404 for the `/api/health`, protected API, and Socket.IO endpoints, so it is not ready to serve this app. A functional cloud APK/TestFlight build must wait until the current backend is deployed at a working public HTTPS URL and `EXPO_PUBLIC_API_URL` is set in the EAS production environment. Google OAuth has local server configuration; Cloudinary environment values are currently absent from the local backend setup.
+This workspace is linked to EAS project `@anshul_1577/connectx`. The configured public Render host currently returns HTTP 404 for `/api/health`, so it is not ready to serve the app. Do not build a production APK until the Render service has been redeployed with the settings above and its health, authenticated APIs, uploads, and Socket.IO handshake pass. Then set `EXPO_PUBLIC_API_URL=https://YOUR_DEPLOYED_API_HOST/api` in EAS's `production` environment. The public API URL must end in `/api`; it contains no secret. The local root `.env` is for development only.
 
 ## Screenshots
 

@@ -4,6 +4,8 @@ import { AppState, Platform } from 'react-native';
 import api, { API_BASE_URL } from '../api/client';
 import { beginGoogleSignIn } from '../api/googleAuth';
 import { connectSocket, disconnectSocket } from '../api/socket';
+import { getNotificationsEnabled } from '../api/preferences';
+import { registerRemotePushNotifications, unregisterRemotePushNotifications } from '../api/notifications';
 
 const TOKEN_KEY = 'connectx.accessToken';
 const USER_KEY = 'connectx.user';
@@ -62,6 +64,16 @@ export function AuthProvider({ children }) {
     });
     return () => { appStateSubscription.remove(); disconnectSocket(currentSocket); };
   }, [token]);
+
+  useEffect(() => {
+    let active = true;
+    if (token && user?.id) {
+      getNotificationsEnabled(user.id).then((enabled) => {
+        if (active && enabled) registerRemotePushNotifications(token, user.id).catch(() => {});
+      }).catch(() => {});
+    }
+    return () => { active = false; };
+  }, [token, user?.id]);
 
   useEffect(() => {
     if (!token) return undefined;
@@ -152,6 +164,7 @@ export function AuthProvider({ children }) {
   }
 
   async function logout() {
+    if (token && user?.id) await unregisterRemotePushNotifications(token, user.id).catch(() => {});
     await clearStoredSession().catch(() => {});
     setToken(null);
     setUser(null);
