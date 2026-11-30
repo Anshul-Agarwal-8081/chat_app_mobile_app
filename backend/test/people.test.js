@@ -8,9 +8,9 @@ const userAId = '64b000000000000000000001';
 const userBId = '64b000000000000000000002';
 const userCId = '64b000000000000000000003';
 const users = [
-  { _id: userAId, name: 'Alex Student', email: 'alex@college.edu', passwordHash: 'private-hash', avatarUrl: '', bio: '', blockedUsers: [], pushTokens: [], save: async function save() {} },
-  { _id: userBId, name: 'Bailey Student', email: 'bailey@college.edu', passwordHash: 'private-hash', avatarUrl: '', bio: '', blockedUsers: [], pushTokens: [], save: async function save() {} },
-  { _id: userCId, name: 'Casey Student', email: 'casey@college.edu', passwordHash: 'private-hash', avatarUrl: '', bio: '', blockedUsers: [], pushTokens: [], save: async function save() {} },
+  { _id: userAId, name: 'Alex Student', email: 'alex@college.edu', passwordHash: 'private-hash', avatarUrl: '', bio: '', blockedUsers: [], save: async function save() {} },
+  { _id: userBId, name: 'Bailey Student', email: 'bailey@college.edu', passwordHash: 'private-hash', avatarUrl: '', bio: '', blockedUsers: [], save: async function save() {} },
+  { _id: userCId, name: 'Casey Student', email: 'casey@college.edu', passwordHash: 'private-hash', avatarUrl: '', bio: '', blockedUsers: [], save: async function save() {} },
 ];
 const conversations = [];
 const messages = [];
@@ -301,24 +301,4 @@ test('blocking prevents new private interactions and can be reversed', async () 
   if (privateId) assert.equal((await request('POST', `/conversations/${privateId}/messages`, userBId, { text: 'Blocked' })).status, 403);
   assert.equal((await request('DELETE', `/users/${userBId}/block`, userAId)).status, 200);
   assert.equal((await request('POST', '/conversations/private', userAId, { userId: userBId })).status, 200);
-});
-
-test('users can register and remove their Expo push token without exposing it in profile responses', async () => {
-  const token = 'ExpoPushToken[connectx-test-device-123]';
-  const register = await fetch(`${baseUrl}/users/me/push-token`, {
-    method: 'PUT', headers: { 'Content-Type': 'application/json', 'x-test-user': userAId }, body: JSON.stringify({ token }),
-  });
-  assert.equal(register.status, 200);
-  assert.equal(users[0].pushTokens.includes(token), true);
-  const profile = await fetch(`${baseUrl}/users/64b000000000000000000001`, { headers: { 'x-test-user': userAId } });
-  assert.equal((await profile.json()).user.pushTokens, undefined);
-  const invalid = await fetch(`${baseUrl}/users/me/push-token`, {
-    method: 'PUT', headers: { 'Content-Type': 'application/json', 'x-test-user': userAId }, body: JSON.stringify({ token: 'not-a-push-token' }),
-  });
-  assert.equal(invalid.status, 400);
-  const remove = await fetch(`${baseUrl}/users/me/push-token`, {
-    method: 'DELETE', headers: { 'Content-Type': 'application/json', 'x-test-user': userAId }, body: JSON.stringify({ token }),
-  });
-  assert.equal(remove.status, 200);
-  assert.equal(users[0].pushTokens.includes(token), false);
 });

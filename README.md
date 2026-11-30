@@ -85,7 +85,7 @@ npm start
 
 Open the QR code with Expo Go. For a physical phone, configure the root API URL using the computer's LAN IP and ensure both devices can reach each other. Expo Web can use `localhost` when the browser and backend run on the same computer. After changing Expo environment values, restart Metro with its cache cleared (`npx expo start -c`).
 
-The project also has a native development client for Android push notification testing. To keep using Expo Go for local notifications, run `npx expo start --go`. To build and run the Android development APK, configure `EXPO_PUBLIC_API_URL` in the EAS `development` environment and run `eas build --platform android --profile development`. Install the APK from the EAS build page or QR code, then start Metro with `npx expo start --dev-client` and open ConnectX from the development build. Remote push tokens are skipped in Expo Go; local message notifications remain available there.
+The project uses Expo Go for development (`npm start` runs `expo start --go`). Message notifications are local notifications on the device. Remote push notification registration is not configured.
 
 ## API overview
 
@@ -96,7 +96,6 @@ All application APIs are under `/api`:
 - Users: `PATCH /users/me`, `GET /users/search?q=...`, `GET /users/blocked`, `GET /users/:userId`, `POST /users/:userId/block`, `DELETE /users/:userId/block`.
 - Conversations: `POST /conversations/private`, `GET /conversations`, `POST /conversations/groups`, group detail/member/rename endpoints under `/conversations/groups/:conversationId`, and message history/send/delete/read endpoints under `/conversations/:conversationId`.
 - Media: authenticated `POST /uploads` with multipart field `file` and a conversation ID.
-- Push tokens: authenticated `PUT /users/me/push-token` and `DELETE /users/me/push-token`.
 
 Protected routes require `Authorization: Bearer <JWT>`. Private and group history and message actions check conversation membership. Blocking prevents private-chat creation and message access while retaining existing history.
 
@@ -104,7 +103,7 @@ Protected routes require `Authorization: Bearer <JWT>`. Private and group histor
 
 The client authenticates with the app JWT. The server verifies membership before joining `conversation:<id>` rooms. Main events include `conversation:join`, `conversation:leave`, `conversation:read`, `message:send`, `message:new`, `message:status`, `message:delivered`, `messages:read`, `typing:start`, `typing:stop`, `typing:update`, `message:react`, `message:reaction`, `message:delete`, `message:deleted`, `conversation:unread`, and `presence:update`. REST endpoints remain available for history and offline sends.
 
-When message notifications are enabled, native builds register an Expo push token with the authenticated backend. The backend sends best-effort Expo Push Service notifications to offline conversation members; message delivery remains successful if push delivery fails. Expo Go skips remote token registration and uses the existing local notification flow.
+When enabled, message notifications are scheduled locally on the device for incoming messages while the app is running. Remote push delivery while the app is closed is not configured.
 
 ## Data models
 
@@ -116,7 +115,7 @@ When message notifications are enabled, native builds register an Expo push toke
 
 Run backend automated tests with `cd backend && npm test`. Tests use local fake data/models and temporary localhost servers; they do not require real Atlas, Google, or Cloudinary credentials. Root checks include `npx expo-doctor` and `npx expo export --platform android`.
 
-The backend suite uses fake models and temporary local listeners; it does not create production accounts. Native-device testing is still required for Google OAuth, Cloudinary uploads, live-device Socket.IO, permission prompts, and navigation/layout. Local message notifications work in Expo Go. Native builds register Expo push tokens with the backend and can receive best-effort push notifications while offline; this requires Android FCM credentials and a working deployed backend.
+The backend suite uses fake models and temporary local listeners; it does not create production accounts. Native-device testing is still required for Google OAuth, Cloudinary uploads, live-device Socket.IO, permission prompts, and navigation/layout. Local message notifications are supported in Expo Go. Remote push notifications are not configured.
 
 ## Deploy the backend to Render
 
@@ -133,17 +132,15 @@ The service must deploy the repository branch/commit that contains `backend/serv
 
 The EAS production profile in `eas.json` creates an installable Android APK and an iOS App Store build. The configured Android package and iOS bundle identifier are `com.anshulagarwal.connectx`; confirm that the identifiers are available in your Play Console and Apple Developer account before publishing. The Expo SDK and React Native versions are unchanged.
 
-Android remote push also requires a Firebase Android app for the same package ID, its `google-services.json` configured as `android.googleServicesFile`, and an FCM v1 service account key added to the EAS project credentials. Firebase is only used as Android's push transport; ConnectX data and backend remain on Express and MongoDB.
-
 Before building:
 
-1. Deploy the backend to a public HTTPS host, configure its Atlas, JWT, Google, and Cloudinary environment variables on that host, and verify its `/api/health` endpoint. The current root `.env` uses a development-only localhost URL.
+1. Deploy the backend to a public HTTPS host, configure its Atlas, JWT, Google, and Cloudinary environment variables on that host, and verify its `/api/health` endpoint. The current root `.env` uses `https://chat-app-mobile-app-1.onrender.com/api`; use a LAN IP for Expo Go when testing a local backend from a physical phone.
 2. Install/link EAS with `npx eas-cli login` and `npx eas-cli init` from the project root.
-3. Set `EXPO_PUBLIC_API_URL=https://YOUR_DEPLOYED_API_HOST/api` in the EAS `production` environment. This URL is bundled into the mobile app and is public; never store backend secrets in it. The existing Socket.IO client derives its secure `wss` endpoint from the same HTTPS API origin.
+3. Set `EXPO_PUBLIC_API_URL=https://chat-app-mobile-app-1.onrender.com/api` in the EAS `production` environment. This URL is bundled into the mobile app and is public; never store backend secrets in it. The existing Socket.IO client derives its secure `wss` endpoint from the same HTTPS API origin.
 4. Run `npx eas-cli build --platform android --profile production` for the APK. EAS supplies Android signing for the build; the resulting build page contains the APK download link. Download the APK onto an Android device, allow installation from the browser/files app when prompted, then open the downloaded APK to install.
 5. For iOS, set up an Apple Developer account and provide Apple credentials to EAS when prompted. Run `npx eas-cli build --platform ios --profile production`; this creates a signed App Store/TestFlight IPA when signing is configured. To distribute through TestFlight, create/configure the app record in App Store Connect and upload/submit the EAS build with Apple's required metadata. An IPA requires valid signing and is not a universal sideloadable iPhone installer.
 
-This workspace is linked to EAS project `@anshul_1577/connectx`. The configured public Render host currently returns HTTP 404 for `/api/health`, so it is not ready to serve the app. Do not build a production APK until the Render service has been redeployed with the settings above and its health, authenticated APIs, uploads, and Socket.IO handshake pass. Then set `EXPO_PUBLIC_API_URL=https://YOUR_DEPLOYED_API_HOST/api` in EAS's `production` environment. The public API URL must end in `/api`; it contains no secret. The local root `.env` is for development only.
+This workspace is linked to EAS project `@anshul_1577/connectx`. The public Render health endpoint was verified at `https://chat-app-mobile-app-1.onrender.com/api/health`. The public API URL must end in `/api`; it contains no secret. The local root `.env` is for development only.
 
 ## Screenshots
 

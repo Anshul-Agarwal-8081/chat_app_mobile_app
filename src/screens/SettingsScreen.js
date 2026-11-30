@@ -6,7 +6,7 @@ import SettingsRow from '../components/SettingsRow';
 import { useAppTheme } from '../theme';
 import { fetchConversations, fetchBlockedUsers, unblockUser } from '../api/people';
 import { getMutedConversationIds, getNotificationsEnabled, setConversationMuted, setNotificationsEnabled } from '../api/preferences';
-import { registerRemotePushNotifications, requestNotificationPermission, unregisterRemotePushNotifications } from '../api/notifications';
+import { requestNotificationPermission } from '../api/notifications';
 import { useAuth } from '../context/AuthContext';
 
 export default function SettingsScreen() {
@@ -39,12 +39,6 @@ export default function SettingsScreen() {
     }
     await setNotificationsEnabled(user?.id, enabled);
     setNotificationsEnabledState(enabled);
-    try {
-      if (enabled) await registerRemotePushNotifications(token, user?.id);
-      else await unregisterRemotePushNotifications(token, user?.id);
-    } catch {
-      setError(enabled ? 'Local alerts are enabled, but remote push registration failed.' : 'Notifications are off locally, but the remote device token could not be removed.');
-    }
   };
 
   const confirmUnblock = (person) => Alert.alert('Unblock user?', `Allow ${person.name} to start private chats again?`, [

@@ -7,7 +7,6 @@ const { authenticate } = require('../middleware/authenticate');
 const { publicUser } = require('./authRoutes');
 const { createConversationMessage, messagePayload, validClientMessageId, validMediaAttachment } = require('../services/messageService');
 const { isBlockedPair } = require('../services/blocking');
-const { notifyOfflineConversationMembers } = require('../services/pushNotifications');
 
 function privateConversationKey(firstId, secondId) {
   return [String(firstId), String(secondId)].sort().join(':');
@@ -285,10 +284,6 @@ function createConversationRouter({
         conversation.updatedAt = message.createdAt || new Date();
         await conversation.save();
         request.app.get('io')?.to(`conversation:${conversationId}`).emit('message:new', messagePayload(message));
-        notifyOfflineConversationMembers({
-          UserModel, conversation, message, senderId: request.auth.userId,
-          isUserOnline: (userId) => request.app.get('socketHandlers')?.isUserOnline(userId) || false,
-        });
         for (const participant of conversation.participants) {
           const participantId = String(participant._id || participant);
           if (participantId === String(request.auth.userId)) continue;

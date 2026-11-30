@@ -8,7 +8,6 @@ const userSchema = new mongoose.Schema({
   avatarUrl: { type: String, trim: true, default: '' },
   bio: { type: String, trim: true, maxlength: 280, default: '' },
   blockedUsers: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }], default: [] },
-  pushTokens: { type: [String], default: [] },
   lastSeenAt: { type: Date, default: null },
 }, { timestamps: true });
 

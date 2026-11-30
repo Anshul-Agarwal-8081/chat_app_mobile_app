@@ -16,19 +16,19 @@
       "expo-secure-store",
       "expo-web-browser",
       "expo-font",
-      [
-        "expo-notifications",
-        {
-          "defaultChannel": "messages",
-          "color": "#537FE8"
-        }
-      ]
+      "expo-notifications"
     ],
     "extra": {
       "eas": {
         "projectId": "f25ad337-c64a-4ea0-a6bf-9d08d4288bea"
       }
     },
-    "owner": "anshul_1577"
+    "owner": "anshul_1577",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/f25ad337-c64a-4ea0-a6bf-9d08d4288bea"
+    }
   }
 }

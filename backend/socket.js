@@ -6,7 +6,6 @@ const User = require('./models/User');
 const { getJwtSecret } = require('./middleware/authenticate');
 const { createConversationMessage, messagePayload, validClientMessageId, validMediaAttachment } = require('./services/messageService');
 const { isBlockedPair } = require('./services/blocking');
-const { notifyOfflineConversationMembers } = require('./services/pushNotifications');
 
 const conversationRoom = (conversationId) => `conversation:${conversationId}`;
 const userRoom = (userId) => `user:${userId}`;
@@ -139,10 +138,6 @@ function createSocketHandlers(io, {
           conversation.updatedAt = result.message.createdAt || new Date();
           await conversation.save();
           io.to(conversationRoom(conversationId)).emit('message:new', messagePayload(result.message));
-          notifyOfflineConversationMembers({
-            UserModel, conversation, message: result.message, senderId: userId,
-            isUserOnline: (recipientId) => socketsByUser.has(String(recipientId)),
-          });
           for (const participant of conversation.participants) {
             const participantId = String(participant._id || participant);
             if (participantId === userId) continue;
@@ -272,7 +267,7 @@ function createSocketHandlers(io, {
     });
   });
 
-  return { socketsByUser, removeFromConversation, isUserOnline: (userId) => socketsByUser.has(String(userId)) };
+  return { socketsByUser, removeFromConversation };
 }
 
 module.exports = { createSocketHandlers, conversationRoom, userRoom };
